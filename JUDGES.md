@@ -99,7 +99,7 @@ The demo video shows a live call from MCP Inspector.
 ## What is deliberately out of scope
 
 - Required (blocking) checks on Free/Standard workspaces: a Bitbucket plan limit, stated on screen.
-- Writing to Bitbucket or Jira: the gate only reads; the Explainer only reads; the Automation template comments through
+- Writing to Bitbucket or Jira: the gate only reads; the Explainer reads Jira and Bitbucket data and keeps only the feed URL in its own Forge storage; the Automation template comments through
   Jira's own action.
 - A second workspace user for the §3.6 approval-release drill is not available on our demo workspace; the code path is
   the `avi:bitbucket:reviewer-status-changed` trigger shown in `manifest.yml` and exercised by the unit tests.
