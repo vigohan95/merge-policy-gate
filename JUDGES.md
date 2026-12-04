@@ -75,18 +75,20 @@ Quick checks to try:
 External MCP clients pick a site on the consent screen, and a Bitbucket workspace install cannot be picked, so the
 MCP tools that work from Claude Code, Cursor or any other client are served by the companion Jira app, Merge Gate
 Explainer (`rovo:mcp`, tools `explain-pull-request`, `stored-verdict`, `work-item-pull-requests`, `explain-rule`,
-`policy-template`). They call this gate's verdict feed, so the verdict JSON is the one the merge check stores. On the
-demo site the tools are already exposed:
+`policy-template`). They call this gate's verdict feed, so the verdict JSON is the one the merge check stores.
+
+On your own Jira site: install the Explainer from its installation link, run `connect-gate` with the production feed
+URL from the Devpost page, and turn on *Expose tools to MCP-compatible apps* under Atlassian Administration → Apps →
+Sites → your site → Connected apps. Then:
 
 ```
 claude mcp add --transport http merge-policy-gate https://mcp.atlassian.com/forge/3bf737b7-2d6f-4c7e-a8d5-93a66aef739c
 ```
 
-Run `/mcp`, sign in, pick `one-atlas-mivk`, then ask the agent whether `hanvigo-dev/gate-demo` pull request 2 may merge.
-On your own site: install the Explainer, run `connect-gate` with your feed URL, and turn on *Expose tools to
-MCP-compatible apps* under Atlassian Administration → Apps → Sites → your site → Connected apps. The gate's own
-`rovo:mcp` module (four tools) stays in the manifest for Rovo Studio agents on Bitbucket once Atlassian supports
-workspace installs there. The demo video shows a live call from Claude Code.
+Run `/mcp`, sign in, pick your site, and ask whether `hanvigo-dev/gate-demo` pull request 2 may merge. The feed reads
+our public demo repository, so you need no Bitbucket setup for this step. The gate's own `rovo:mcp` module (four
+tools) stays in the manifest for Rovo Studio agents on Bitbucket once Atlassian supports workspace installs there.
+The demo video shows a live call from MCP Inspector.
 
 ## What is deliberately out of scope
 
@@ -101,5 +103,5 @@ workspace installs there. The demo video shows a live call from Claude Code.
 - `docs/DRILL-2026-10-29.md`: first live drill (PR 2 held §2.1/§2.2, PR 1 pass).
 - `../merge-gate-explainer/docs/AUTOMATION.md`: Automation template and feed reference.
 - Devpost gallery: screenshots of the merge-checks card, the sidebar card, the settings page with dry-run, the Rovo
-  conversation on the demo site (connect, explain PR 2, KAN-3 via Teamwork Graph), and the MCP call from Claude Code.
+  conversation on the demo site (connect, explain PR 2, KAN-3 via Teamwork Graph), and the MCP call from MCP Inspector.
 - Tests: `npm test` in `merge-policy-gate` (policy parser, every rule, dependency classification, Jira key detection).
