@@ -65,9 +65,12 @@ Quick checks to try:
 3. First message: `Connect this site to the Merge Policy Gate. The verdict feed URL is <feed URL>` (the URL from the
    Devpost page, or `forge webtrigger list -e production` in your own gate installation). Confirm the UPDATE action.
 4. Ask:
-   - `Why is pull request 2 in hanvigo-dev/gate-demo held?` → live evaluation, rules, unblock steps.
+   - `Why is pull request 2 in hanvigo-dev/gate-demo held?` → live evaluation, rules, unblock steps. Start here: it
+     works on any site, with no Bitbucket link or Jira work item needed. Expected: held `§2.1` and `§2.2`.
    - `Which pull requests of KAN-3 are held, and why?` → work item status from the Teamwork Graph, the gate's verdicts
-     for every pull request carrying that key, re-checked against the current status (rule §4.1).
+     for every pull request carrying that key, re-checked against the current status (rule §4.1). KAN-3 lives on our
+     demo site. On your own site this needs a work item whose key the gate has seen in a branch, and that site linked
+     to the Bitbucket workspace so the Teamwork Graph has the pull request.
    - `What does rule 2.2 mean?` / `Give me a starter MERGE-POLICY.md` → the *adopt-merge-policy* skill.
 5. Optional: the Jira Automation template in `merge-gate-explainer/docs/AUTOMATION.md` comments on a work item when it
    is moved to a ready status while a pull request is still held (one *Send web request* to the feed, no code).
