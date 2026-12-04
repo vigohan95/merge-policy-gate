@@ -56,7 +56,9 @@ Quick checks to try:
 
 ### Merge Gate Explainer (Jira + Rovo)
 
-1. Open the installation link, pick a Jira site with Rovo enabled. Scopes: `storage:app`, `read:jira-work`, and the
+1. Open the installation link from the Devpost page, pick a Jira site with Rovo enabled. The Explainer is in Marketplace
+   review, and Forge turns off install links for an app once it is submitted there, so the link installs an identical
+   unlisted copy, *Merge Gate Explainer judges* (app `065314e6-f0ea-4b6c-bd95-84d37f955d05`, same source). Scopes: `storage:app`, `read:jira-work`, and the
    read-only Teamwork Graph scopes `read:graph:issue:jira`, `read:graph:issue-status:jira`,
    `read:graph:pull-request:external`, `read:graph:user:atlassian`.
 2. Open Rovo chat, change agent → **Merge Gate Explainer**.
@@ -77,15 +79,16 @@ MCP tools that work from Claude Code, Cursor or any other client are served by t
 Explainer (`rovo:mcp`, tools `explain-pull-request`, `stored-verdict`, `work-item-pull-requests`, `explain-rule`,
 `policy-template`). They call this gate's verdict feed, so the verdict JSON is the one the merge check stores.
 
-On your own Jira site: install the Explainer from its installation link, run `connect-gate` with the production feed
+On your own Jira site: install the Explainer from the Devpost installation link (the judges copy), run `connect-gate` with the production feed
 URL from the Devpost page, and turn on *Expose tools to MCP-compatible apps* under Atlassian Administration → Apps →
 Sites → your site → Connected apps. Then:
 
 ```
-claude mcp add --transport http merge-policy-gate https://mcp.atlassian.com/forge/3bf737b7-2d6f-4c7e-a8d5-93a66aef739c
+claude mcp add --transport http merge-policy-gate https://mcp.atlassian.com/forge/065314e6-f0ea-4b6c-bd95-84d37f955d05
 ```
 
-Run `/mcp`, sign in, pick your site, and ask whether `hanvigo-dev/gate-demo` pull request 2 may merge. The feed reads
+The video uses the listed app's endpoint (`3bf737b7-2d6f-4c7e-a8d5-93a66aef739c`) on our demo site. Run `/mcp`, sign
+in, pick your site, and ask whether `hanvigo-dev/gate-demo` pull request 2 may merge. The feed reads
 our public demo repository, so you need no Bitbucket setup for this step. The gate's own `rovo:mcp` module (four
 tools) stays in the manifest for Rovo Studio agents on Bitbucket once Atlassian supports workspace installs there.
 The demo video shows a live call from MCP Inspector.
