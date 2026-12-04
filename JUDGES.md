@@ -72,15 +72,21 @@ Quick checks to try:
 
 ### MCP (coding agents)
 
-The gate also exposes `evaluate-pull-request`, `last-verdict`, `explain-rule`, `policy-template` through `rovo:mcp`.
-With the app installed and external exposure enabled by the site admin (Admin → Connected apps → tools):
+External MCP clients pick a site on the consent screen, and a Bitbucket workspace install cannot be picked, so the
+MCP tools that work from Claude Code, Cursor or any other client are served by the companion Jira app, Merge Gate
+Explainer (`rovo:mcp`, tools `explain-pull-request`, `stored-verdict`, `work-item-pull-requests`, `explain-rule`,
+`policy-template`). They call this gate's verdict feed, so the verdict JSON is the one the merge check stores. On the
+demo site the tools are already exposed:
 
 ```
-claude mcp add --transport http merge-policy-gate https://mcp.atlassian.com/forge/d6c929d9-996c-4661-a715-c6dc155b06e3
+claude mcp add --transport http merge-policy-gate https://mcp.atlassian.com/forge/3bf737b7-2d6f-4c7e-a8d5-93a66aef739c
 ```
 
-Then ask the coding agent to evaluate a pull request before it opens or merges one. The verdict JSON is identical to
-what the merge check stores.
+Run `/mcp`, sign in, pick `one-atlas-mivk`, then ask the agent whether `hanvigo-dev/gate-demo` pull request 2 may merge.
+On your own site: install the Explainer, run `connect-gate` with your feed URL, and turn on *Expose tools to
+MCP-compatible apps* under Atlassian Administration → Apps → Sites → your site → Connected apps. The gate's own
+`rovo:mcp` module (four tools) stays in the manifest for Rovo Studio agents on Bitbucket once Atlassian supports
+workspace installs there. The demo video shows a live call from Claude Code.
 
 ## What is deliberately out of scope
 

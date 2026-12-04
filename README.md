@@ -73,9 +73,10 @@ of `key: value` nesting. Nothing in the policy file is executed.
 
 ## Agent and MCP
 
-- **Actions** (`evaluate-pull-request`, `last-verdict`, `explain-rule`, `policy-template`) are exposed as
-  **MCP tools** (`rovo:mcp`, server name *Merge Policy Gate*) so any Rovo Studio agent or MCP client can ask the gate
-  a question. The same actions back the in-app `rovo:agent` module.
+- **Actions** (`evaluate-pull-request`, `last-verdict`, `explain-rule`, `policy-template`) back the in-app
+  `rovo:agent` and are declared as `rovo:mcp` tools. External MCP clients can only connect to apps installed on a
+  site, so Claude Code and other clients reach the same verdicts through the companion Jira app's MCP server,
+  `https://mcp.atlassian.com/forge/3bf737b7-2d6f-4c7e-a8d5-93a66aef739c` (see [`JUDGES.md`](JUDGES.md)).
 - **Verdict feed** (`webtrigger` `verdict-feed`): `GET …?workspace=<slug>&repository=<slug>&pr=<id>[&live=1]`
   returns the stored verdict, or evaluates now with `live=1`. The Jira-side Merge Gate Explainer reads this.
   Verdicts contain nothing that is not already visible on the pull request.

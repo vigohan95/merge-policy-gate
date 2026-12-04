@@ -11,21 +11,25 @@ through Atlassian's Rovo MCP server, so a coding agent can ask *before* it waste
 
 ## Connect
 
-The site admin enables external exposure for the app (Admin → Connected apps → tools). Then:
+External MCP clients pick an Atlassian *site* on the consent screen, and the gate itself is installed on a Bitbucket
+workspace, so the tools are served by the companion Jira app, Merge Gate Explainer, which reads the gate's verdict feed.
+Install the Explainer on your Jira site, run its `connect-gate` action once with the feed URL, and have a site admin turn
+on **Expose tools to MCP-compatible apps** (Atlassian Administration → Apps → Sites → *your site* → Connected apps →
+Merge Gate Explainer). Then:
 
 ```
-claude mcp add --transport http merge-policy-gate https://mcp.atlassian.com/forge/<app-id>
+claude mcp add --transport http merge-policy-gate https://mcp.atlassian.com/forge/3bf737b7-2d6f-4c7e-a8d5-93a66aef739c
 ```
 
-The app id is printed by `forge install list` or shown in the developer console; for the public demo it is
-`d6c929d9-996c-4661-a715-c6dc155b06e3`. Authenticate with the Atlassian account that can see the workspace.
+Run `/mcp` in Claude Code to sign in and pick the site. Any client that speaks streamable HTTP MCP with OAuth 2.1 works.
 
 ## Tools
 
 | Tool | Inputs | Returns |
 |---|---|---|
-| `evaluate-pull-request` | `workspace`, `repository`, `pullRequestId`, optional `jiraStatus` | `verdict` (`pass`/`held`), `reasons[]`, `rulesCited[]`, `facts`, `howToUnblock[]`, `policySource` |
-| `last-verdict` | `workspace`, `repository`, `pullRequestId` | the verdict the merge check stored at its last run |
+| `explain-pull-request` | `workspace`, `repository`, `pullRequestId` | evaluates now: `verdict` (`pass`/`held`), `reasons[]`, `rulesCited[]`, `facts`, `howToUnblock[]`, `policySource` |
+| `stored-verdict` | `workspace`, `repository`, `pullRequestId` | the verdict the merge check stored at its last run |
+| `work-item-pull-requests` | `issueKey` such as `KAN-3` | the work item's status (Teamwork Graph), its pull requests and their verdicts |
 | `explain-rule` | `ruleId` such as `2.2` | rule text and how to satisfy it |
 | `policy-template` | optional `format` = `json` | the starter `MERGE-POLICY.md` or its defaults |
 
@@ -36,7 +40,7 @@ The app id is printed by `forge install list` or shown in the developer console;
 2. Plan the change so it stays inside the limits: keep under `max_changed_lines` / `max_changed_files`; do not touch
    protected paths in the same pull request as feature work; keep major dependency bumps in their own pull request.
 3. Put the Jira key in the branch name (`feature/KAN-3-short-slug`) when `jira_required` is true.
-4. After pushing and opening the pull request, call `evaluate-pull-request`. If `verdict` is `held`, follow
+4. After pushing and opening the pull request, call `explain-pull-request`. If `verdict` is `held`, follow
    `howToUnblock` in order (cheapest first: un-draft, add the key, split, then ask for a human approval). Re-run after
    each change; the gate re-evaluates on pushes and reviewer events as well.
 5. Never try to satisfy a rule by editing `MERGE-POLICY.md` on your own branch. The gate reads the destination branch,
