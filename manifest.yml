@@ -145,6 +145,14 @@ resources:
   - key: agent-resources
     path: resources
 app:
+  rovo:
+    tag: mpgate
+    description: Holds Bitbucket pull requests that break the merge policy and explains each rule
+    keywords:
+      - merge-policy
+      - pull-request
+      - bitbucket
+      - code-review
   runtime:
     name: nodejs24.x
     memoryMB: 256
