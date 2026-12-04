@@ -20,8 +20,9 @@ https://bitbucket.org/hanvigo-dev/gate-demo and a Forge demo Jira site. Evidence
 3. Open pull request 1 (merged): evaluated on merge, `allowed`, rules `§2.1 §2.2 §3.4 §3.5`.
 4. Read https://bitbucket.org/hanvigo-dev/gate-demo/src/main/MERGE-POLICY.md : the YAML block is the whole policy. A pull
    request cannot loosen it because the gate reads the **destination** branch.
-5. Read a verdict as JSON from the feed the Explainer uses (production web trigger, read-only, URL in the Devpost
-   submission): `?workspace=hanvigo-dev&repository=gate-demo&pr=2`, or `?jira=KAN-3` for every evaluated pull request
+5. Read a verdict as JSON from the feed the Explainer uses (production web trigger, URL in the Devpost
+   submission; it never changes Jira or Bitbucket, and `&live=1` results are kept apart from the merge check's stored
+   verdict): `?workspace=hanvigo-dev&repository=gate-demo&pr=2`, or `?jira=KAN-3` for every evaluated pull request
    of a work item.
 
 ## Install it yourself (about 15 minutes)

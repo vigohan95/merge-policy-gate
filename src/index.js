@@ -56,6 +56,13 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
     facts: { changedFiles: facts.changedFiles.length, changedLines: facts.changedLines, approvalsByOthers: facts.approvalsByOthers, draft: facts.draft, jira },
     evaluatedAt: new Date().toISOString(),
   };
+  // A live evaluation asked for by an agent or an MCP client goes to its own key. Those callers are declared
+  // as reads (actionVerb GET), so they must not overwrite what the merge check decided; stored-verdict and the
+  // pull-request card keep showing the merge check's own result.
+  if (opts.live) {
+    await kvs.set(liveKey(fullName, prId), record).catch((e) => console.error("live verdict store failed", e));
+    return { decision, facts, policySource: source, message, record };
+  }
   await kvs.set(verdictKey(fullName, prId), record).catch((e) => console.error("verdict store failed", e));
   // Remember uuid -> slugs so the pull-request card (which only sees the repository UUID) can find this repo.
   const repoUuid = pr.destination?.repository?.uuid;
@@ -103,6 +110,9 @@ export async function pullRequestsForJira(key) {
 function verdictKey(fullName, prId) {
   return `verdict:${String(fullName).toLowerCase().replace("/", ":")}:${Number(prId)}`;
 }
+function liveKey(fullName, prId) {
+  return `live:${verdictKey(fullName, prId)}`;
+}
 function slugKey(workspace, repository, prId) {
   return verdictKey(`${decodeURIComponent(String(workspace || ""))}/${decodeURIComponent(String(repository || ""))}`, prId);
 }
@@ -138,7 +148,7 @@ export async function evaluatePullRequest(payload) {
   const ws = encodeURIComponent(workspace);
   const rp = encodeURIComponent(repository);
   try {
-    const { record } = await evaluatePR(ws, rp, pullRequestId, { jiraStatus: payload.jiraStatus });
+    const { record } = await evaluatePR(ws, rp, pullRequestId, { jiraStatus: payload.jiraStatus, live: true });
     return {
       verdict: record.allowed ? "pass" : "held",
       pullRequest: `${workspace}/${repository}#${pullRequestId}`,
@@ -232,7 +242,7 @@ jira_required: false
 // GET ?workspace=..&repository=..&pr=..[&live=1][&jiraStatus=..]  -> stored verdict, or a fresh evaluation with live=1
 // GET ?jira=KAN-3                                                 -> every evaluated pull request of that work item
 // The verdict is already visible to everyone who can see the pull request, so this endpoint carries no
-// secret; it only ever reads. Unknown pull requests return 404.
+// secret. live=1 never touches the merge check's stored verdict (see evaluatePR). Unknown pull requests return 404.
 export async function verdictFeed(request) {
   const q = request.queryParameters || {};
   const jiraKey = first(q.jira);
@@ -249,7 +259,7 @@ export async function verdictFeed(request) {
   }
   try {
     if (live) {
-      const { record } = await evaluatePR(encodeURIComponent(workspace), encodeURIComponent(repository), prId, { jiraStatus: first(q.jiraStatus) });
+      const { record } = await evaluatePR(encodeURIComponent(workspace), encodeURIComponent(repository), prId, { jiraStatus: first(q.jiraStatus), live: true });
       return json(200, record);
     }
     const rec = await kvs.get(slugKey(workspace, repository, prId));
