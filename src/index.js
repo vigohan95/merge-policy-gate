@@ -235,8 +235,8 @@ jira_required: false
 // ---- 4. web trigger: verdict feed for the Jira-side explainer app --------------------------
 // GET ?workspace=..&repository=..&pr=..[&live=1][&jiraStatus=..]  -> stored verdict, or a fresh evaluation with live=1
 // GET ?jira=KAN-3                                                 -> every evaluated pull request of that work item
-// The verdict is already visible to everyone who can see the pull request, so this endpoint carries no
-// secret. live=1 evaluates without storing anything (see evaluatePR). Unknown pull requests return 404.
+// Not authenticated: anyone with the URL can read verdict records, so the URL is shared like a link.
+// live=1 evaluates without storing anything (see evaluatePR). Unknown pull requests return 404.
 export async function verdictFeed(request) {
   const q = request.queryParameters || {};
   const jiraKey = first(q.jira);

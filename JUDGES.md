@@ -68,8 +68,9 @@ Quick checks to try:
 4. Ask:
    - `Why is pull request 2 in hanvigo-dev/gate-demo held?` → live evaluation, rules, unblock steps. Start here: it
      works on any site, with no Bitbucket link or Jira work item needed. Expected: held `§2.1` and `§2.2`.
-   - `Which pull requests of KAN-3 are held, and why?` → work item status from the Teamwork Graph, the gate's verdicts
-     for every pull request carrying that key, re-checked against the current status (rule §4.1). KAN-3 lives on our
+   - `Which pull requests of KAN-3 are held, and why?` → work item status from the Teamwork Graph, then the newest five
+     pull requests the merge check has indexed under that key; each is re-evaluated live with the current status
+     (rule §4.1) when the status is known, and falls back to the stored verdict if that call fails. KAN-3 lives on our
      demo site. On your own site this needs a work item whose key the gate has seen in a branch, and that site linked
      to the Bitbucket workspace so the Teamwork Graph has the pull request.
    - `What does rule 2.2 mean?` / `Give me a starter MERGE-POLICY.md` → the *adopt-merge-policy* skill.

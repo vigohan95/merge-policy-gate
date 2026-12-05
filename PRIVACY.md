@@ -22,15 +22,18 @@ In Forge hosted storage (`storage:app`, data stays inside Atlassian's infrastruc
 - a mapping from repository UUID to repository slug;
 - an index from Jira work item key to the pull requests above.
 
-No account IDs, names, e-mail addresses or other personal data are stored. Records are overwritten each time
-the merge check runs (live evaluations from the card, the settings page, the agent or MCP are not stored) and removed when the app is uninstalled (Forge storage is deleted with the installation).
+No account IDs, names, e-mail addresses or other personal data are stored. The verdict records and the Jira index
+change only when the merge check runs; live evaluations from the card, the settings page, the agent or MCP are
+returned, not stored. The card also caches the repository UUID mapping the first time it resolves one. Everything is
+removed when the app is uninstalled (Forge storage is deleted with the installation).
 
 ## Who can see the data
 
-The verdict is shown to anyone who can open the pull request. The app also exposes a read-only web trigger ("verdict
-feed") that returns the same verdict record by workspace, repository and pull request number, or by Jira key, so that
-the companion Jira app and Jira Automation rules can read it. It returns nothing that is not already visible on the
-pull request page.
+The verdict is shown on the pull request to anyone who can open it. The app also exposes a read-only web trigger
+("verdict feed") that returns verdict records by workspace, repository and pull request number, or by Jira key, so
+that the companion Jira app and Jira Automation rules can read it. Forge web triggers are not authenticated by
+default, and Bitbucket's repository permissions do not apply to this URL: anyone who has the URL can read the
+verdicts it serves. Treat the URL like a shared link and give it only to the Jira site and rules that need it.
 
 ## Third parties and egress
 
@@ -38,7 +41,7 @@ The app makes no outbound calls to services outside Atlassian. It does not use a
 
 ## Rovo agent and MCP tools
 
-The agent actions and MCP tools return the same verdict records. Conversations with Rovo are handled by Atlassian
+The agent actions and MCP tools return verdict records: a live evaluation, or the record the merge check stored. Conversations with Rovo are handled by Atlassian
 under the Atlassian terms; the app receives only the action inputs (workspace, repository, pull request number, rule
 id).
 
