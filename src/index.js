@@ -210,14 +210,14 @@ Edit the block below; the prose above it is for people. Each verdict cites the r
 - §2.1 Protected paths are never merged without a human approval.
 - §2.2 Dependency files may change automatically only for patch or minor bumps.
 - §3.4 Size limits keep automatic merges reviewable.
-- §3.5 Drafts do not merge.
+- §3.5 Drafts do not merge while block_drafts is on.
 - §3.6 A human approval is an Approved review from someone other than the author.
 - §4.1 The linked Jira work item must be in an allowed status.
 
 \`\`\`yaml
 # merge-policy
 protected_paths: ["Dockerfile", ".dockerignore", "bitbucket-pipelines.yml", ".github/**", "MERGE-POLICY.md", "LICENSE"]
-dependency_files: ["requirements.txt", "requirements-dev.txt", "pyproject.toml", "package.json"]
+dependency_files: ["requirements.txt", "requirements-dev.txt", "pyproject.toml", "package.json", "go.mod", "Cargo.toml"]
 dependency_bumps:
   auto: ["patch", "minor"]
   human: ["major", "add", "remove"]

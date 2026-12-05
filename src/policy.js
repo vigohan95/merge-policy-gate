@@ -23,11 +23,11 @@ export const DEFAULT_POLICY = Object.freeze({
     "LICENSE",
   ],
   // §2.2 dependency files and which bump kinds need a human
-  dependency_files: ["requirements.txt", "requirements-dev.txt", "pyproject.toml", "package.json"],
+  dependency_files: ["requirements.txt", "requirements-dev.txt", "pyproject.toml", "package.json", "go.mod", "Cargo.toml"],
   dependency_bumps: { auto: ["patch", "minor"], human: ["major", "add", "remove"] },
   // §3.4 size limits
   limits: { max_changed_lines: 400, max_changed_files: 20 },
-  // §3.5 draft pull requests never pass
+  // §3.5 draft pull requests are held while this is on
   block_drafts: true,
   // §3.6 approvals: how many non-author approvals count as "a human signed off"
   human_approvals_required: 1,
@@ -184,7 +184,8 @@ function globToRegex(glob) {
 
 // ---- dependency bumps ---------------------------------------------------------------------
 
-const PIN_LINE = /^\s*([A-Za-z0-9_.\-\[\]]+)\s*==\s*([0-9][^\s;#]*)/;
+// requirements*.txt lines such as `httpx==0.27.0`, `httpx>=0.27` or `httpx[http2]~=0.27`; the first version is compared.
+const PIN_LINE = /^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]*\])?\s*(?:===|==|~=|>=)\s*([0-9][^\s,;#]*)/;
 
 /** Return [{ package, kind }] with kind in patch | minor | major | add | remove. */
 export function classifyDependencyDiff(oldText, newText, fileName = "requirements.txt") {
@@ -201,19 +202,13 @@ export function classifyDependencyDiff(oldText, newText, fileName = "requirement
 }
 
 function pins(text, fileName) {
+  if (!text) return {};
+  const base = fileName.split("/").pop();
+  if (base === "package.json") return packageJsonPins(text);
+  if (base === "pyproject.toml") return pyprojectPins(text);
+  if (base === "Cargo.toml") return cargoPins(text);
+  if (base === "go.mod") return goModPins(text);
   const map = {};
-  if (!text) return map;
-  if (fileName.endsWith("package.json")) {
-    try {
-      const j = JSON.parse(text);
-      for (const section of ["dependencies", "devDependencies"]) {
-        for (const [k, v] of Object.entries(j[section] || {})) map[k.toLowerCase()] = String(v);
-      }
-    } catch {
-      // unparsable JSON: treat as no pins; the size rules still apply
-    }
-    return map;
-  }
   for (const line of text.split(/\r?\n/)) {
     const m = PIN_LINE.exec(line);
     if (m) map[m[1].toLowerCase()] = m[2];
@@ -221,7 +216,145 @@ function pins(text, fileName) {
   return map;
 }
 
+function packageJsonPins(text) {
+  const map = {};
+  try {
+    const j = JSON.parse(text);
+    for (const section of ["dependencies", "devDependencies"]) {
+      for (const [k, v] of Object.entries(j[section] || {})) map[k.toLowerCase()] = String(v);
+    }
+  } catch {
+    // unparsable JSON: treat as no pins; the size rules still apply
+  }
+  return map;
+}
+
+// A dependency without a version (a bare name, a path or git source) is recorded as "", so adding or
+// removing it is still seen; a version change from or to "" counts as major because nothing was pinned.
+
+/** PEP 508 string such as `httpx[http2]>=0.27,<1` → [name, first version or ""]. */
+function pep508(spec) {
+  const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*\(?\s*(?:(?:===|==|~=|>=|<=|!=|<|>)\s*([0-9][^\s,;)]*))?/.exec(spec);
+  return m ? [m[1].toLowerCase().replace(/[-_.]+/g, "-"), m[2] || ""] : null;
+}
+
+/**
+ * Walk a TOML file line by line: section headers, `key = value` pairs, and arrays that span lines.
+ * Enough for dependency tables; it is not a general TOML parser.
+ */
+function tomlEntries(text) {
+  const out = [];
+  let section = "";
+  let pending = null; // { key, buf, depth } while an array is open
+  for (const raw of text.split(/\r?\n/)) {
+    const line = stripTomlComment(raw);
+    if (pending) {
+      pending.buf += "\n" + line;
+      pending.depth += bracketDelta(line);
+      if (pending.depth <= 0) { out.push({ section, key: pending.key, value: pending.buf }); pending = null; }
+      continue;
+    }
+    const h = /^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*$/.exec(line);
+    if (h) { section = h[1].replace(/\s*\.\s*/g, ".").replace(/["']/g, ""); continue; }
+    const kv = /^\s*("[^"]+"|'[^']+'|[A-Za-z0-9_.\-]+)\s*=\s*(.*)$/.exec(line);
+    if (!kv) continue;
+    const key = kv[1].replace(/^["']|["']$/g, "");
+    const value = kv[2];
+    const depth = value.trimStart().startsWith("[") ? bracketDelta(value) : 0;
+    if (depth > 0) pending = { key, buf: value, depth };
+    else out.push({ section, key, value });
+  }
+  return out;
+}
+
+function stripTomlComment(line) {
+  let q = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) { if (c === q) q = null; }
+    else if (c === '"' || c === "'") q = c;
+    else if (c === "#") return line.slice(0, i);
+  }
+  return line;
+}
+
+function bracketDelta(s) {
+  let d = 0;
+  let q = null;
+  for (const c of s) {
+    if (q) { if (c === q) q = null; }
+    else if (c === '"' || c === "'") q = c;
+    else if (c === "[") d++;
+    else if (c === "]") d--;
+  }
+  return d;
+}
+
+const tomlStrings = (value) => [...value.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2]);
+
+/** Version from `"1.2"` or an inline table `{ version = "1.2", features = [...] }`; "" when there is none. */
+function tomlVersion(value) {
+  const v = value.trim();
+  if (v.startsWith("{")) {
+    const m = /\bversion\s*=\s*["']([^"']*)["']/.exec(v);
+    return m ? m[1] : "";
+  }
+  const s = tomlStrings(v);
+  return s.length ? s[0] : "";
+}
+
+/** pyproject.toml: PEP 621 [project] dependencies and optional-dependencies, PEP 735 [dependency-groups], Poetry tables. */
+function pyprojectPins(text) {
+  const map = {};
+  const addSpec = (spec) => { const p = pep508(spec); if (p) map[p[0]] = p[1]; };
+  for (const { section, key, value } of tomlEntries(text)) {
+    if (section === "project" && key === "dependencies") tomlStrings(value).forEach(addSpec);
+    else if (section === "project.optional-dependencies" || section === "dependency-groups") tomlStrings(value).forEach(addSpec);
+    else if (/^tool\.poetry\.(?:dependencies|dev-dependencies|group\.[^.]+\.dependencies)$/.test(section) && key.toLowerCase() !== "python") {
+      map[key.toLowerCase().replace(/[-_.]+/g, "-")] = tomlVersion(value);
+    }
+  }
+  return map;
+}
+
+/** Cargo.toml: [dependencies], [dev-dependencies], [build-dependencies], their target.* and workspace forms, and [dependencies.name] tables. */
+function cargoPins(text) {
+  const map = {};
+  for (const { section, key, value } of tomlEntries(text)) {
+    if (/(?:^|\.)(?:dev-|build-)?dependencies$/.test(section)) {
+      map[key] = tomlVersion(value);
+    } else {
+      const t = /(?:^|\.)(?:dev-|build-)?dependencies\.([^.]+)$/.exec(section);
+      if (t) {
+        if (!(t[1] in map)) map[t[1]] = "";
+        if (key === "version") map[t[1]] = tomlVersion(value);
+      }
+    }
+  }
+  return map;
+}
+
+/** go.mod: `require path v1.2.3` lines and `require ( ... )` blocks. A /v2 path change shows as remove + add. */
+function goModPins(text) {
+  const map = {};
+  let inBlock = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/\/\/.*$/, "").trim();
+    if (inBlock) {
+      if (line === ")") { inBlock = false; continue; }
+      const m = /^(\S+)\s+(v\S+)$/.exec(line);
+      if (m) map[m[1]] = m[2];
+      continue;
+    }
+    if (/^require\s*\($/.test(line)) { inBlock = true; continue; }
+    const m = /^require\s+(\S+)\s+(v\S+)$/.exec(line);
+    if (m) map[m[1]] = m[2];
+  }
+  return map;
+}
+
 export function bumpKind(oldV, newV) {
+  if (!/\d/.test(String(oldV)) || !/\d/.test(String(newV))) return "major";
   const nums = (v) => (String(v).match(/\d+/g) || []).slice(0, 3).map(Number).concat([0, 0, 0]);
   const o = nums(oldV);
   const n = nums(newV);
@@ -236,7 +369,7 @@ export const RULES = Object.freeze({
   "§2.1": "Protected paths (CI config, Dockerfiles, the policy itself) are never merged without a human approval.",
   "§2.2": "Dependency files may change automatically only for patch or minor bumps; major bumps, added and removed packages need a human approval.",
   "§3.4": "Size limits: at most max_changed_lines changed lines and max_changed_files changed files.",
-  "§3.5": "Draft pull requests do not merge.",
+  "§3.5": "Draft pull requests do not merge while block_drafts is on (the default).",
   "§3.6": "A human approval is an Approved review from someone other than the author.",
   "§4.1": "The linked Jira work item (key in the branch name or title) must be in an allowed status.",
   "§5.1": "Every verdict cites the rules it relied on, so a reviewer can see why the gate decided.",

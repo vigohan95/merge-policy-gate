@@ -18,9 +18,9 @@ Jira site scopes at once, so the agent is a second app; see [docs/DRILL-2026-10-
 | Rule | Meaning | Default |
 |---|---|---|
 | §2.1 | Protected paths need a human approval | `Dockerfile`, `.dockerignore`, `bitbucket-pipelines.yml`, `.github/**`, `MERGE-POLICY.md`, `LICENSE` |
-| §2.2 | Dependency files may change automatically only for patch or minor bumps; major, added, removed need a human | `requirements*.txt`, `pyproject.toml`, `package.json` |
+| §2.2 | Dependency files may change automatically only for patch or minor bumps; major, added, removed need a human | `requirements.txt`, `requirements-dev.txt`, `pyproject.toml` (PEP 621, PEP 735, Poetry), `package.json`, `go.mod`, `Cargo.toml` at the repository root; other paths can be listed in `dependency_files` |
 | §3.4 | Size limits | 400 changed lines, 20 files |
-| §3.5 | Drafts do not merge | on |
+| §3.5 | Drafts are held while `block_drafts` is on | on |
 | §3.6 | A human approval is an *Approved* review from someone other than the author | 1 required to release §2.1/§2.2 |
 | §4.1 | A Jira work item key (`KAN-12`) in the branch name or title | optional (`jira_required: false`) |
 
@@ -44,12 +44,12 @@ Every verdict ends with `rules=[…]`, the list of rules that were evaluated, an
 - §2.1 Protected paths are never merged without a human approval.
 - §2.2 Dependency files may change automatically only for patch or minor bumps.
 - §3.4 Size limits keep automatic merges reviewable.
-- §3.5 Drafts do not merge.
+- §3.5 Drafts do not merge while block_drafts is on.
 
 ```yaml
 # merge-policy
 protected_paths: ["Dockerfile", ".dockerignore", "bitbucket-pipelines.yml", ".github/**", "MERGE-POLICY.md", "LICENSE"]
-dependency_files: ["requirements.txt", "requirements-dev.txt", "pyproject.toml", "package.json"]
+dependency_files: ["requirements.txt", "requirements-dev.txt", "pyproject.toml", "package.json", "go.mod", "Cargo.toml"]
 dependency_bumps:
   auto: ["patch", "minor"]
   human: ["major", "add", "remove"]
@@ -76,11 +76,12 @@ of `key: value` nesting. Nothing in the policy file is executed.
 - **Actions** (`evaluate-pull-request`, `last-verdict`, `explain-rule`, `policy-template`) back the in-app
   `rovo:agent` and are declared as `rovo:mcp` tools. External MCP clients can only connect to apps installed on a
   site, so Claude Code and other clients reach the same verdicts through the companion Jira app's MCP server,
-  `https://mcp.atlassian.com/forge/3bf737b7-2d6f-4c7e-a8d5-93a66aef739c` (the listed app, used in the video; judges
-  install an unlisted copy with its own endpoint, see [`JUDGES.md`](JUDGES.md)).
+  `https://mcp.atlassian.com/forge/065314e6-f0ea-4b6c-bd95-84d37f955d05` for judges (the unlisted copy installed from Devpost, see
+  [`JUDGES.md`](JUDGES.md)); the video was recorded with the listed app, `3bf737b7-2d6f-4c7e-a8d5-93a66aef739c`.
 - **Verdict feed** (`webtrigger` `verdict-feed`): `GET …?workspace=<slug>&repository=<slug>&pr=<id>[&live=1]`
   returns the stored verdict, or evaluates now with `live=1`. The Jira-side Merge Gate Explainer reads this.
-  Verdicts contain nothing that is not already visible on the pull request.
+  The feed does not authenticate callers: anyone holding the URL can read the verdicts, so share it like a link (see
+  [`PRIVACY.md`](PRIVACY.md)).
 
   A ready-made skill file for coding agents (Claude Code, Codex and other MCP clients) lives in
   [`skills/merge-policy-gate/SKILL.md`](skills/merge-policy-gate/SKILL.md): when to call which tool, how to plan a

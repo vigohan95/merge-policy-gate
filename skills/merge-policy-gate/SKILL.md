@@ -18,8 +18,11 @@ on **Expose tools to MCP-compatible apps** (Atlassian Administration â†’ Apps â†
 Merge Gate Explainer). Then:
 
 ```
-claude mcp add --transport http merge-policy-gate https://mcp.atlassian.com/forge/3bf737b7-2d6f-4c7e-a8d5-93a66aef739c
+claude mcp add --transport http merge-policy-gate https://mcp.atlassian.com/forge/065314e6-f0ea-4b6c-bd95-84d37f955d05
 ```
+
+That is the endpoint of *Merge Gate Explainer judges*, the build installed from the Devpost link. If you installed the
+Marketplace listing instead, the app id is `3bf737b7-2d6f-4c7e-a8d5-93a66aef739c`.
 
 Run `/mcp` in Claude Code to sign in and pick the site. Any client that speaks streamable HTTP MCP with OAuth 2.1 works.
 

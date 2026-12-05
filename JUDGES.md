@@ -49,7 +49,7 @@ Quick checks to try:
 | Change | Expected verdict |
 |---|---|
 | touch `Dockerfile` or `bitbucket-pipelines.yml` without a second reviewer | held `§2.1` |
-| bump a dependency's major version in `requirements.txt` / `package.json` | held `§2.2`; patch/minor passes |
+| bump a dependency's major version in `requirements.txt`, `pyproject.toml`, `package.json`, `go.mod` or `Cargo.toml` | held `§2.2`; patch/minor passes |
 | more than 400 changed lines or 20 files | held `§3.4` |
 | mark the pull request as draft | held `§3.5` |
 | a reviewer other than the author approves | the check re-runs on the review event; `§2.1`/`§2.2` release without a push |
@@ -70,12 +70,12 @@ Quick checks to try:
      works on any site, with no Bitbucket link or Jira work item needed. Expected: held `§2.1` and `§2.2`.
    - `Which pull requests of KAN-3 are held, and why?` → work item status from the Teamwork Graph, then the newest five
      pull requests the merge check has indexed under that key; each is re-evaluated live with the current status
-     (rule §4.1) when the status is known, and falls back to the stored verdict if that call fails. KAN-3 lives on our
+     (rule §4.1) when the status is known, and falls back to the stored verdict if the feed answers with an error. KAN-3 lives on our
      demo site. On your own site this needs a work item whose key the gate has seen in a branch, and that site linked
      to the Bitbucket workspace so the Teamwork Graph has the pull request.
    - `What does rule 2.2 mean?` / `Give me a starter MERGE-POLICY.md` → the *adopt-merge-policy* skill.
 5. Optional: the Jira Automation template in `merge-gate-explainer/docs/AUTOMATION.md` comments on a work item when it
-   is moved to a ready status while a pull request is still held (one *Send web request* to the feed, no code).
+   is moved to a ready status, listing its pull requests' stored verdicts (one *Send web request* to the feed, no code).
 
 ### MCP (coding agents)
 

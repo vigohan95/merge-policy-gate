@@ -117,3 +117,76 @@ test("policy block: info-string form and first-line comment form both parse", ()
   assert.equal(b.policy.block_drafts, false);
   assert.equal(c.source, "default");
 });
+
+test("dependency classification for pyproject.toml, Cargo.toml and go.mod", () => {
+  const pyOld = `[project]
+name = "demo"
+dependencies = [
+  "httpx>=0.27,<1",   # client
+  "fastapi==0.110.0",
+  "Typing_Extensions",
+]
+[project.optional-dependencies]
+dev = ["pytest~=8.1"]
+[tool.poetry.dependencies]
+python = "^3.11"
+rich = { version = "^13.7", extras = ["jupyter"] }
+`;
+  const pyNew = pyOld
+    .replace('"httpx>=0.27,<1"', '"httpx[http2]>=1.0"')
+    .replace('"fastapi==0.110.0"', '"fastapi==0.111.0"')
+    .replace('"pytest~=8.1"', '"pytest~=8.1", "ruff>=0.4"')
+    .replace('python = "^3.11"', 'python = "^3.12"');
+  assert.deepEqual(classifyDependencyDiff(pyOld, pyNew, "pyproject.toml"), [
+    { package: "fastapi", kind: "minor" },
+    { package: "httpx", kind: "major" },
+    { package: "ruff", kind: "add" },
+  ]);
+
+  const cargoOld = `[package]
+name = "demo"
+version = "0.1.0"
+[dependencies]
+serde = { version = "1.0.197", features = ["derive"] }
+tokio = "1.36"
+[dev-dependencies.proptest]
+version = "1.4"
+[target.'cfg(windows)'.dependencies]
+winapi = "0.3"
+`;
+  const cargoNew = cargoOld.replace('tokio = "1.36"', 'tokio = "2.0"').replace('version = "1.0.197"', 'version = "1.0.199"').replace('winapi = "0.3"\n', "");
+  assert.deepEqual(classifyDependencyDiff(cargoOld, cargoNew, "Cargo.toml"), [
+    { package: "serde", kind: "patch" },
+    { package: "tokio", kind: "major" },
+    { package: "winapi", kind: "remove" },
+  ]);
+  // the package's own version is not a dependency
+  assert.deepEqual(classifyDependencyDiff(cargoOld, cargoOld.replace('version = "0.1.0"', 'version = "9.0.0"'), "Cargo.toml"), []);
+
+  const goOld = `module example.com/demo
+
+go 1.22
+
+require github.com/google/uuid v1.6.0
+
+require (
+\tgithub.com/go-chi/chi/v5 v5.0.12
+\tgolang.org/x/text v0.14.0 // indirect
+)
+`;
+  const goNew = goOld.replace("v0.14.0", "v0.15.0").replace("github.com/go-chi/chi/v5 v5.0.12", "github.com/go-chi/chi/v6 v6.0.0");
+  assert.deepEqual(classifyDependencyDiff(goOld, goNew, "go.mod"), [
+    { package: "github.com/go-chi/chi/v5", kind: "remove" },
+    { package: "github.com/go-chi/chi/v6", kind: "add" },
+    { package: "golang.org/x/text", kind: "minor" },
+  ]);
+  assert.equal(DEFAULT_POLICY.dependency_files.includes("go.mod"), true);
+  assert.equal(DEFAULT_POLICY.dependency_files.includes("Cargo.toml"), true);
+});
+
+test("requirements lines with lower bounds and extras are classified", () => {
+  assert.deepEqual(classifyDependencyDiff("httpx>=0.27\nrequests[socks]~=2.31\n", "httpx>=1.0\nrequests[socks]~=2.32\n"), [
+    { package: "httpx", kind: "major" },
+    { package: "requests", kind: "minor" },
+  ]);
+});

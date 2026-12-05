@@ -80,7 +80,7 @@ function App() {
 
       <Stack space="space.100">
         <Heading as="h3">Dry-run on open pull requests</Heading>
-        <Text>Evaluate any open pull request now with the policy above. Nothing is written to the pull request; the verdict is stored for the card and the agent.</Text>
+        <Text>Evaluate one of the first 20 open pull requests now with the policy above. The result is shown here and not saved; the stored verdict changes only when the merge check itself runs.</Text>
         {!prs ? <Spinner size="small" /> : prs.length === 0 ? <Text>No open pull requests.</Text> : (
           <Stack space="space.0">
             {prs.map((pr) => {
