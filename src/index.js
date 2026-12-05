@@ -168,7 +168,7 @@ export async function run(event) {
     const r = await evaluatePR(workspace, repo, prId);
     // This check's verdict lost to a newer one (or the pull request changed under it): answer with what is stored,
     // so Bitbucket never gets a pass the gate itself refused to record.
-    if (r.stale) return staleAnswer(r.current);
+    if (r.stale) return staleAnswer(r.current, r.decision, r.message);
     return { success: r.decision.allowed, message: trim(r.message) };
   } catch (e) {
     // A failed check is treated as a block by Bitbucket; say why instead of failing silently.
@@ -177,7 +177,10 @@ export async function run(event) {
   }
 }
 
-export function staleAnswer(current) {
+// A stale check passes only if both it and the stored verdict pass: the stored one may be older than what this check
+// saw (the pull request changed under it), so it can hold a pass back but never lift a hold.
+export function staleAnswer(current, own, ownMessage) {
+  if (own && !own.allowed) return { success: false, message: trim(ownMessage) };
   if (current && Array.isArray(current.reasons) && Array.isArray(current.rules)) {
     return { success: current.allowed === true, message: trim(verdictMessage(current, current.policySource || "stored")) };
   }

@@ -143,3 +143,19 @@ test("push16: same paths, pyproject swaps which file is main and which is extra:
   const c = await dependencyChanges(DEFAULT_POLICY, [{ old: { path: "pyproject.toml" }, new: { path: "pyproject.toml" } }], reader(OLD, NEW));
   assert.equal(held(c), true, JSON.stringify(c));
 });
+
+test("push16 recheck: PASS stored, approval revoked, title changes before the re-read: the check still answers held", async () => {
+  rows.clear();
+  state.pr = pr(true, "2026-12-05T13:00:00Z");
+  assert.equal((await run(event)).success, true);
+  state.pr = pr(false, "2026-12-05T13:00:05Z");
+  state.holdDiff = later();
+  const hold = state.holdDiff;
+  const A = run(event);
+  await tick();
+  state.pr = { ...pr(false, "2026-12-05T13:00:09Z"), title: "Bump base image (retitled)" };
+  hold.release();
+  const a = await A;
+  assert.equal(a.success, false, a.message);
+  assert.match(a.message, /§2\.1/);
+});
