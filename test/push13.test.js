@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { dependencyChanges, evaluate, DEFAULT_POLICY } from "../src/policy.js";
-import { belongsTo, publicJiraView, supersedes } from "../src/index.js";
+import { belongsTo, publicJiraView, supersedes, storeNewest } from "../src/index.js";
 
 const base = { changedFiles: ["x"], changedLines: 10, draft: false, approvalsByOthers: 0, dependencyChanges: [], jira: null };
 const held = (changes) => evaluate(DEFAULT_POLICY, { ...base, dependencyChanges: changes }).violated.includes("§2.2");
@@ -113,5 +113,44 @@ test("probe budget: 80 directories are read ten at a time, 81 are sent to a huma
     assert.equal(c.some((x) => /too many directories/.test(x.package)), expectHuman, String(n));
     assert.equal(probes, expectHuman ? 0 : n, String(n));
     assert.ok(peak <= 10, `peak ${peak}`);
+  }
+});
+
+test("push14: old check reads, stalls, then writes after two newer ones: the newest verdict stays", async () => {
+  // A store whose swap is atomic, like kvs.set(..., { keyPolicy: "OVERRIDE", returnValue: "PREVIOUS" }).
+  let value;
+  const swap = async (v) => {
+    const prev = value;
+    value = v;
+    await new Promise((r) => setTimeout(r, 0));
+    return prev;
+  };
+  const rec = (key, upd) => ({ prUpdatedOn: upd, startedAt: upd, facts: { jira: key ? { key } : null } });
+  const A = rec("ABC-1", "2026-12-05T10:00:00Z");
+  const B = rec("ABC-2", "2026-12-05T10:00:05Z");
+  const C = rec(null, "2026-12-05T10:00:09Z");
+  assert.equal(await storeNewest(swap, B), true);
+  assert.equal(await storeNewest(swap, C), true);
+  assert.equal(await storeNewest(swap, A), false); // A was "stalled" until now
+  assert.equal(value, C);
+  for (const k of ["ABC-1", "ABC-2"]) assert.equal(belongsTo(value, k), false);
+  // All three at once, in every start order: C is what is left.
+  for (const order of [[A, B, C], [C, B, A], [B, A, C], [A, C, B]]) {
+    value = undefined;
+    await Promise.all(order.map((r) => storeNewest(swap, r)));
+    assert.equal(value, C, JSON.stringify(order.map((r) => r.facts.jira?.key ?? null)));
+  }
+});
+
+test("push14: pyproject moved a/ -> b/ and a new one written at a/: the new one's dependencies count, in either order", async () => {
+  const glob = { ...DEFAULT_POLICY, dependency_files: ["**/pyproject.toml"] };
+  const OLDP = { "a/pyproject.toml": pyproject("r.txt"), "a/r.txt": "httpx<1\n" };
+  const NEWP = { "b/pyproject.toml": pyproject("r.txt"), "b/r.txt": "httpx<1\n", "a/r.txt": "httpx<1\n", "a/pyproject.toml": `[project]\nname = "d"\ndependencies = ["django>=5"]\n` };
+  const R = { old: { path: "a/pyproject.toml" }, new: { path: "b/pyproject.toml" } };
+  const A = { old: null, new: { path: "a/pyproject.toml" } };
+  const RB = { old: null, new: { path: "b/r.txt" } };
+  for (const d of [[R, A, RB], [A, R, RB], [RB, A, R]]) {
+    const c = await dependencyChanges(glob, d, reader(OLDP, NEWP));
+    assert.deepEqual(c, [{ package: "django", kind: "add" }]);
   }
 });

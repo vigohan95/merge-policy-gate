@@ -61,9 +61,12 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
   // live=1, the Re-evaluate and Dry-run buttons) gets the fresh result back and no verdict is written (the card may still cache the repo uuid map), so the
   // GET-declared actions stay reads and stored-verdict keeps meaning "what the merge check decided".
   if (opts.live) return { decision, facts, policySource: source, message, record };
-  const stored = await kvs.get(verdictKey(fullName, prId)).catch(() => null);
-  if (supersedes(stored, record)) return { decision, facts, policySource: source, message, record, stale: true };
-  await kvs.set(verdictKey(fullName, prId), record).catch((e) => console.error("verdict store failed", e));
+  const vkey = verdictKey(fullName, prId);
+  const kept = await storeNewest((v) => kvs.set(vkey, v, { keyPolicy: "OVERRIDE", returnValue: "PREVIOUS" }).then((r) => r?.value), record).catch((e) => {
+    console.error("verdict store failed", e);
+    return true;
+  });
+  if (!kept) return { decision, facts, policySource: source, message, record, stale: true };
   // Remember uuid -> slugs so the pull-request card (which only sees the repository UUID) can find this repo.
   const repoUuid = pr.destination?.repository?.uuid;
   if (repoUuid) {
@@ -267,6 +270,22 @@ export function supersedes(stored, rec) {
   if (!stored || !stored.prUpdatedOn || !rec.prUpdatedOn) return false;
   if (stored.prUpdatedOn !== rec.prUpdatedOn) return stored.prUpdatedOn > rec.prUpdatedOn;
   return String(stored.startedAt || "") > String(rec.startedAt || "");
+}
+
+/**
+ * Store `record` unless a newer verdict is (or lands) there. Each step is one atomic swap (write, get the previous
+ * value back); whenever the value taken out is newer than the one put in, it is put back. However the checks of
+ * one pull request interleave, the newest one written is the last one standing (a read-then-write could not
+ * promise that: an old check could read, stall, and overwrite). Returns false when `record` was not kept.
+ */
+export async function storeNewest(swap, record) {
+  let cur = record;
+  for (let i = 0; i < 16; i++) {
+    const prev = await swap(cur);
+    if (!prev || !supersedes(prev, cur)) return cur === record;
+    cur = prev;
+  }
+  return false;
 }
 
 /** True when a stored verdict record is currently linked to this Jira key. */
