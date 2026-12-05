@@ -532,13 +532,14 @@ export async function dependencyChanges(policy, diffstat, read) {
   // The probe budget counts lookups, not findings: a docs-only pull request in a deep tree makes many lookups that
   // all come back empty. They run in parallel; only past the budget is the pull request sent to a human, with its
   // own reason.
-  const PROBE_BUDGET = 200;
+  // 80 keeps one evaluation well under Forge's 100-request-per-invocation egress default even if Bitbucket reads count.
+  const PROBE_BUDGET = 80;
   const probes = [...pyprojects].filter((p) => !byPath.has(p));
   if (probes.length > PROBE_BUDGET) {
     out.push({ package: `too many directories to search for pyproject.toml (${probes.length}, budget ${PROBE_BUDGET})`, kind: "unparsable" });
     return out;
   }
-  await Promise.all(probes.map((p) => readOnce("old", p)));
+  for (let i = 0; i < probes.length; i += 10) await Promise.all(probes.slice(i, i + 10).map((p) => readOnce("old", p)));
 
   const seen = new Set();
   const combined = new Set();
