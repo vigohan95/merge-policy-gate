@@ -3,7 +3,7 @@
 //   2. Rovo agent actions    -> evaluatePullRequest(), explainRule(), policyTemplate(), lastVerdict()
 //   3. rovo:mcp              -> the same actions exposed as tools to other agents
 import { kvs } from "@forge/kvs";
-import { parsePolicy, evaluate, verdictMessage, classifyDependencyDiff, findJiraKey, RULES, DEFAULT_POLICY } from "./policy.js";
+import { parsePolicy, evaluate, verdictMessage, classifyDependencyDiff, dynamicDependencyFiles, findJiraKey, RULES, DEFAULT_POLICY } from "./policy.js";
 import { getPullRequest, getDiffstat, getFileAt, summarize } from "./bitbucket.js";
 
 const POLICY_PATH = "MERGE-POLICY.md";
@@ -23,13 +23,28 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
 
   // Dependency bumps: compare each dependency file between destination and source commits.
   const depChanges = [];
+  const depFiles = new Set(policy.dependency_files || []);
+  const changed = new Set(facts.changedFiles);
+  const both = (f) => Promise.all([
+    facts.destinationCommit ? getFileAt(workspace, repo, facts.destinationCommit, f) : null,
+    facts.sourceCommit ? getFileAt(workspace, repo, facts.sourceCommit, f) : null,
+  ]);
   for (const f of facts.changedFiles) {
-    if (!(policy.dependency_files || []).includes(f)) continue;
-    const [oldText, newText] = await Promise.all([
-      facts.destinationCommit ? getFileAt(workspace, repo, facts.destinationCommit, f) : null,
-      facts.sourceCommit ? getFileAt(workspace, repo, facts.sourceCommit, f) : null,
-    ]);
+    if (!depFiles.has(f)) continue;
+    const [oldText, newText] = await both(f);
     depChanges.push(...classifyDependencyDiff(oldText, newText, f));
+    // setuptools `dynamic` dependencies live in another file: if this pull request changes that file too, it is
+    // read as a requirements file even when the policy does not list it.
+    if (f.split("/").pop() === "pyproject.toml") {
+      const dir = f.includes("/") ? f.slice(0, f.lastIndexOf("/") + 1) : "";
+      for (const rel of new Set([...dynamicDependencyFiles(oldText), ...dynamicDependencyFiles(newText)])) {
+        const dep = (dir + rel).replace(/^\.\//, "");
+        if (depFiles.has(dep) || !changed.has(dep)) continue;
+        depFiles.add(dep);
+        const [o, n] = await both(dep);
+        depChanges.push(...classifyDependencyDiff(o, n, dep));
+      }
+    }
   }
 
   // Linked Jira work item key from the branch name or the title. A Bitbucket-scoped Forge app cannot also

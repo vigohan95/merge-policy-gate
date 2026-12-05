@@ -185,22 +185,34 @@ function globToRegex(glob) {
 
 // ---- dependency bumps ---------------------------------------------------------------------
 
-// Each parser returns { key: version }. The key carries where the dependency is declared ("name" for the main
-// list, "name (where)" otherwise), so a main dependency and a same-named optional, group or target dependency are
-// compared separately and one cannot hide a bump of the other. A dependency without a version (a bare name, a path
-// or git source, `workspace = true`) is recorded as "", so adding or removing it is still seen; a change from or to
-// "" counts as major because nothing was pinned.
+// Each parser returns { key: { source, range } }. The key says where the dependency is declared and under which
+// environment marker ("name" for the main list, "name; marker (where)" otherwise), so a main dependency and a
+// same-named optional, group, target or other-marker entry are compared separately and one cannot hide a bump of
+// the other. `range` is the whole version constraint as written (both bounds, every Poetry alternative); `source`
+// is everything else that decides what gets installed (registry alias, git ref, path, `workspace = true`, extras,
+// a replace target). A source change counts as major; a range change is graded by its version numbers only when
+// the rest of the constraint is identical, otherwise it is major too. A file that cannot be read on either side is
+// reported with kind "unparsable", which always needs a human whatever the policy lists.
 
-/** Return [{ package, kind }] with kind in patch | minor | major | add | remove. */
+/** Return [{ package, kind }] with kind in patch | minor | major | add | remove | unparsable. */
 export function classifyDependencyDiff(oldText, newText, fileName = "requirements.txt") {
-  const oldMap = pins(oldText, fileName);
-  const newMap = pins(newText, fileName);
+  const base = String(fileName).split("/").pop();
+  let oldMap, newMap;
+  try {
+    oldMap = pins(oldText, base);
+    newMap = pins(newText, base);
+  } catch {
+    return oldText === newText ? [] : [{ package: `${fileName} (could not be parsed)`, kind: "unparsable" }];
+  }
   const names = new Set([...Object.keys(oldMap), ...Object.keys(newMap)]);
   const out = [];
   for (const name of [...names].sort()) {
-    if (!(name in oldMap)) out.push({ package: name, kind: "add" });
-    else if (!(name in newMap)) out.push({ package: name, kind: "remove" });
-    else if (oldMap[name] !== newMap[name]) out.push({ package: name, kind: bumpKind(oldMap[name], newMap[name]) });
+    const o = oldMap[name];
+    const n = newMap[name];
+    if (!o) out.push({ package: name, kind: "add" });
+    else if (!n) out.push({ package: name, kind: "remove" });
+    else if (o.source !== n.source) out.push({ package: name, kind: "major" });
+    else if (o.range !== n.range) out.push({ package: name, kind: bumpKind(o.range, n.range) });
   }
   return out;
 }
@@ -212,65 +224,113 @@ const PARSERS = {
   "go.mod": goModPins,
 };
 
-function pins(text, fileName) {
+function pins(text, base) {
   if (!text) return {};
-  const base = fileName.split("/").pop();
-  try {
-    return (PARSERS[base] || requirementsPins)(text);
-  } catch {
-    // A dependency file the gate cannot read is not waved through: it shows up as a change that needs a human.
-    return { [`${base} (could not be parsed)`]: String(text.length) };
-  }
+  return (PARSERS[base] || requirementsPins)(text);
 }
 
 const at = (name, where) => (where ? `${name} (${where})` : name);
+const pin = (range = "", source = "") => ({ range: String(range).replace(/\s+/g, ""), source });
+// Stable text for a table's non-version fields, so key order in the file does not count as a change.
+const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(",")}]` : v && typeof v === "object" ? `{${Object.keys(v).sort().map((k) => `${k}=${canon(v[k])}`).join(",")}}` : JSON.stringify(v));
 
-/** requirements*.txt: one PEP 508 requirement per line; options (-r, -e, --hash), URLs without a name and comments are skipped. */
+/** requirements*.txt: one PEP 508 requirement per line; options (-r, -e, --hash) and comments are skipped. */
 function requirementsPins(text) {
   const map = {};
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/(^|\s)#.*$/, "").trim();
-    if (!line || line.startsWith("-") || /^[a-z+]+:\/\//i.test(line)) continue;
+    if (!line || line.startsWith("-")) continue;
+    // A URL or a local path without a name is keyed by itself, so adding, dropping or repointing one is seen.
+    if (/^[a-z+]+:\/\//i.test(line) || /^\.{0,2}\//.test(line)) { map[line] = pin("", "direct"); continue; }
     const p = pep508(line);
-    if (p) map[p[0]] = p[1];
+    if (!p) throw new Error(`unreadable requirement: ${line}`);
+    map[p.key] = p.pin;
   }
   return map;
+}
+
+/** npm: `npm:real-name@range` aliases, git/URL/file/link specs and `workspace:` are sources; the rest is a range. */
+function npmPin(v) {
+  const s = String(v).trim();
+  const alias = /^npm:((?:@[^/@\s]+\/)?[^@\s]+)(?:@(.*))?$/.exec(s);
+  if (alias) return pin(alias[2] || "", `npm:${alias[1]}`);
+  const ws = /^workspace:(.*)$/.exec(s);
+  if (ws) return pin(ws[1], "workspace:");
+  if (/^(?:[a-z+]+:|\.{0,2}\/|~\/)/i.test(s) || /^[^@\s/]+\/[^\s]+$/.test(s)) return pin("", s); // git, URL, file:, link:, paths, user/repo
+  return pin(s);
 }
 
 function packageJsonPins(text) {
   const j = JSON.parse(text);
   const map = {};
   for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
-    for (const [k, v] of Object.entries(j[section] || {})) map[at(k.toLowerCase(), section === "dependencies" ? "" : section)] = String(v);
+    for (const [k, v] of Object.entries(j[section] || {})) map[at(k.toLowerCase(), section === "dependencies" ? "" : section)] = npmPin(v);
   }
   return map;
 }
 
 const pyName = (n) => String(n).toLowerCase().replace(/[-_.]+/g, "-");
 
-/** PEP 508 string such as `httpx[http2]>=0.27,<1` → [normalised name, first version or ""]. */
+/**
+ * PEP 508 string such as `httpx[http2]>=0.27,<1 ; python_version < "3.10"` → { key, pin }. The marker is part of
+ * the key (two lines for two Python versions are two dependencies); extras and a direct URL are the source.
+ */
 function pep508(spec) {
-  const m = /^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[[^\]]*\])?\s*\(?\s*(?:(?:===|==|~=|>=|<=|!=|<|>)\s*([0-9][^\s,;)]*))?/.exec(spec);
-  return m ? [pyName(m[1]), m[2] || ""] : null;
+  const m = /^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(\[[^\]]*\])?\s*(.*)$/.exec(spec);
+  if (!m) return null;
+  let rest = m[3];
+  let marker = "";
+  const semi = rest.indexOf(";");
+  if (semi >= 0) {
+    marker = rest.slice(semi + 1).trim().replace(/'/g, '"').replace(/\s+/g, " ");
+    rest = rest.slice(0, semi);
+  }
+  rest = rest.trim();
+  const extras = m[2] ? m[2].replace(/\s+/g, "").toLowerCase() : "";
+  let source = extras;
+  let range = rest;
+  if (rest.startsWith("@")) {
+    source = `${extras}@${rest.slice(1).trim()}`;
+    range = "";
+  } else if (rest && !/^\(?\s*(===|==|~=|>=|<=|!=|<|>)/.test(rest)) {
+    return null;
+  }
+  range = range.replace(/^\(|\)$/g, "");
+  return { key: pyName(m[1]) + (marker ? `; ${marker}` : ""), pin: pin(range, source) };
 }
 
 function tomlPins(text, collect) {
   const map = {};
-  collect(parseToml(text), (name, where, version) => { map[at(name, where)] = version; });
+  collect(parseToml(text), (key, where, p) => { map[at(key, where)] = p; });
   return map;
 }
 
-/** Version of a Cargo or Poetry entry: `"1.2"` or `{ version = "1.2", ... }`; "" when there is none. */
-const entryVersion = (v) => (typeof v === "string" ? v : typeof v?.version === "string" ? v.version : "");
 const isTable = (v) => v && typeof v === "object" && !Array.isArray(v);
+const withoutVersion = (t) => Object.fromEntries(Object.entries(t).filter(([k]) => k !== "version"));
 
-/** pyproject.toml: PEP 621 [project] dependencies and optional-dependencies, PEP 735 [dependency-groups], Poetry tables. */
+/**
+ * A Cargo or Poetry entry: `"1.2"`, `{ version = "1.2", git = ..., package = ..., workspace = true, ... }`, or a
+ * Poetry array of such tables (one per Python version or platform). Every alternative's range is kept, joined by
+ * " | ", and every non-version field is the source.
+ */
+function entryPin(v) {
+  if (typeof v === "string") return pin(v);
+  if (isTable(v)) return pin(typeof v.version === "string" ? v.version : "", canon(withoutVersion(v)));
+  if (Array.isArray(v)) {
+    const parts = v.map(entryPin);
+    return pin(parts.map((p) => p.range).join("|"), `[${parts.map((p) => p.source).join(",")}]`);
+  }
+  return pin("", canon(v));
+}
+
+/** pyproject.toml: PEP 621 [project] dependencies and optional-dependencies, PEP 735 [dependency-groups], Poetry tables, dynamic sources. */
 function pyprojectFrom(doc, put) {
   const strings = (list, where) => {
     for (const s of Array.isArray(list) ? list : []) {
       if (typeof s !== "string") continue; // PEP 735 `{ include-group = "x" }` names a group, not a package
       const p = pep508(s);
-      if (p) put(p[0], where, p[1]);
+      if (!p) throw new Error(`unreadable requirement: ${s}`);
+      put(p.key, where, p.pin);
     }
   };
   strings(doc.project?.dependencies, "");
@@ -283,12 +343,42 @@ function pyprojectFrom(doc, put) {
   const poetry = doc.tool?.poetry;
   const poetryTable = (table, where) => {
     for (const [name, v] of Object.entries(isTable(table) ? table : {})) {
-      if (name.toLowerCase() !== "python") put(pyName(name), where, entryVersion(v));
+      if (name.toLowerCase() !== "python") put(pyName(name), where, entryPin(v));
     }
   };
-  poetryTable(poetry?.dependencies, "");
+  poetryTable(poetry?.dependencies, "poetry.dependencies");
   poetryTable(poetry?.["dev-dependencies"], "poetry.dev-dependencies");
   for (const [group, g] of Object.entries(isTable(poetry?.group) ? poetry.group : {})) poetryTable(g?.dependencies, `poetry.group.${group}`);
+
+  // Dependencies declared `dynamic` come from somewhere else. Where that is (setuptools `file = [...]`) is recorded,
+  // so pointing it at another file needs a human; when the gate cannot tell where they come from (a build backend
+  // plugin, setup.py), any change to this file needs a human, because the dependency list may have moved with it.
+  const dyn = (Array.isArray(doc.project?.dynamic) ? doc.project.dynamic : []).filter((f) => f === "dependencies" || f === "optional-dependencies");
+  if (dyn.length) {
+    const st = doc.tool?.setuptools?.dynamic || {};
+    const known = dyn.every((f) => isTable(st[f]) && (f === "optional-dependencies" ? Object.values(st[f]).every((e) => isTable(e) && e.file) : st[f].file));
+    put("(dynamic dependencies)", "", pin("", known ? canon(Object.fromEntries(dyn.map((f) => [f, st[f]]))) : `unresolved:${hashText(canon(doc))}`));
+  }
+}
+
+/** Files that hold dynamic dependencies (setuptools `file = [...]`), relative to the pyproject.toml. */
+export function dynamicDependencyFiles(pyprojectText) {
+  try {
+    const st = parseToml(String(pyprojectText || "")).tool?.setuptools?.dynamic || {};
+    const files = [];
+    const add = (e) => files.push(...[].concat(e?.file || []).filter((f) => typeof f === "string"));
+    add(st.dependencies);
+    for (const e of Object.values(isTable(st["optional-dependencies"]) ? st["optional-dependencies"] : {})) add(e);
+    return [...new Set(files)];
+  } catch {
+    return [];
+  }
+}
+
+function hashText(s) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16);
 }
 
 const CARGO_TABLES = ["dependencies", "dev-dependencies", "build-dependencies"];
@@ -298,61 +388,94 @@ function cargoFrom(doc, put) {
   const tables = (owner, prefix) => {
     for (const t of CARGO_TABLES) {
       for (const [name, v] of Object.entries(isTable(owner?.[t]) ? owner[t] : {})) {
-        put(name, prefix + (t === "dependencies" && !prefix ? "" : t), entryVersion(v));
+        put(name, prefix + (t === "dependencies" && !prefix ? "" : t), entryPin(v));
       }
     }
   };
   tables(doc, "");
   for (const [cfg, owner] of Object.entries(isTable(doc.target) ? doc.target : {})) tables(owner, `target.${cfg}.`);
   for (const [name, v] of Object.entries(isTable(doc.workspace?.dependencies) ? doc.workspace.dependencies : {})) {
-    put(name, "workspace.dependencies", entryVersion(v));
+    put(name, "workspace.dependencies", entryPin(v));
   }
 }
+
+/** Split a go.mod line into tokens; "quoted" and `raw` strings are unquoted. */
+function goTokens(line) {
+  const out = [];
+  const re = /"((?:[^"\\]|\\.)*)"|`([^`]*)`|(=>)|([^\s"`]+)/g;
+  let m;
+  while ((m = re.exec(line))) out.push(m[1] !== undefined ? JSON.parse(`"${m[1]}"`) : m[2] !== undefined ? m[2] : m[3] || m[4]);
+  return out;
+}
+
+const GO_VERSION = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?$/;
 
 /**
  * go.mod: `require`, `replace` and `exclude` directives, single-line and in blocks. A /v2 path change shows as
- * remove + add; a replace whose target moves counts as major; adding or dropping an exclude needs review too.
+ * remove + add; a replace target path is the source and its version the range; adding or dropping an exclude needs
+ * review too. A line of one of these three directives that cannot be read makes the whole file unparsable.
+ * `module`, `go`, `toolchain`, `tool`, `retract`, `godebug` and `ignore` are outside §2.2.
  */
 function goModPins(text) {
   const map = {};
-  const unq = (s) => s.replace(/^"(.*)"$/, "$1");
   let block = null;
   for (const raw of text.split(/\r?\n/)) {
-    let line = raw.replace(/\/\/.*$/, "").trim();
+    const line = raw.replace(/\/\/.*$/, "").trim();
     if (!line) continue;
+    let verb;
+    let args;
     if (block) {
       if (line === ")") { block = null; continue; }
+      verb = block;
+      args = goTokens(line);
     } else {
-      const m = /^(require|replace|exclude)\b\s*(.*)$/.exec(line);
-      if (!m) continue;
-      if (m[2] === "(") { block = m[1]; continue; }
-      line = m[2];
+      const toks = goTokens(line);
+      verb = toks[0];
+      if (toks.length === 2 && toks[1] === "(") { block = verb; continue; }
+      if (toks[1] === "(") throw new Error(`unreadable go.mod line: ${line}`);
+      args = toks.slice(1);
     }
-    const verb = block || /^(require|replace|exclude)/.exec(raw.trim())[1];
     if (verb === "require") {
-      const r = /^(\S+)\s+(v\S+)$/.exec(line);
-      if (r) map[unq(r[1])] = r[2];
+      if (args.length !== 2 || !GO_VERSION.test(args[1])) throw new Error(`unreadable require: ${line}`);
+      map[args[0]] = pin(args[1]);
     } else if (verb === "exclude") {
-      const r = /^(\S+)\s+(v\S+)$/.exec(line);
-      if (r) map[`${unq(r[1])}@${r[2]} (exclude)`] = "excluded";
-    } else {
-      const r = /^(\S+)(?:\s+(v\S+))?\s*=>\s*(\S+)(?:\s+(v\S+))?$/.exec(line);
-      if (r) map[at(unq(r[1]) + (r[2] ? `@${r[2]}` : ""), "replace")] = `=> ${unq(r[3])} ${r[4] || ""}`.trim();
+      if (args.length !== 2 || !GO_VERSION.test(args[1])) throw new Error(`unreadable exclude: ${line}`);
+      map[`${args[0]}@${args[1]} (exclude)`] = pin("", "excluded");
+    } else if (verb === "replace") {
+      const arrow = args.indexOf("=>");
+      const left = args.slice(0, arrow);
+      const right = args.slice(arrow + 1);
+      const okLeft = left.length === 1 || (left.length === 2 && GO_VERSION.test(left[1]));
+      const okRight = right.length === 1 || (right.length === 2 && GO_VERSION.test(right[1]));
+      if (arrow < 1 || !okLeft || !okRight) throw new Error(`unreadable replace: ${line}`);
+      map[at(left[0] + (left[1] ? `@${left[1]}` : ""), "replace")] = pin(right[1] || "", `=> ${right[0]}`);
     }
   }
+  if (block) throw new Error("unterminated go.mod block");
   return map;
 }
 
-export function bumpKind(oldV, newV) {
-  const target = (v) => (String(v).startsWith("=> ") ? String(v).split(/\s+/)[1] : null); // go.mod replace "=> path version"
-  if (target(oldV) !== target(newV)) return "major";
-  if (!/\d/.test(String(oldV)) || !/\d/.test(String(newV))) return "major";
-  const nums = (v) => (String(v).match(/\d+/g) || []).slice(0, 3).map(Number).concat([0, 0, 0]);
-  const o = nums(oldV);
-  const n = nums(newV);
-  if (n[0] !== o[0]) return "major";
-  if (n[1] !== o[1]) return "minor";
-  return "patch";
+// A version inside a constraint: digits and dots, optionally after a `v`, not glued to a word ("lib2", "rc.1").
+const VERSION_IN_RANGE = /(?<![A-Za-z0-9.])v?(\d+(?:\.\d+)*)/g;
+
+/**
+ * Grade a change of constraint. When the constraint keeps its shape (same operators, same number of versions,
+ * same pre-release text) each version is compared with its counterpart and the largest step wins, so moving only
+ * the upper bound from <1 to <2 is major. Any other change of shape (`>=0.27,<1` to `>=1.0`, `*` to `^1`) is major.
+ */
+export function bumpKind(oldR, newR) {
+  const shape = (r) => String(r).replace(VERSION_IN_RANGE, "#");
+  if (shape(oldR) !== shape(newR)) return "major";
+  const vers = (r) => [...String(r).matchAll(VERSION_IN_RANGE)].map((m) => m[1].split(".").map(Number).concat([0, 0, 0]));
+  const o = vers(oldR);
+  const n = vers(newR);
+  if (!o.length) return "major";
+  let kind = "patch";
+  for (let i = 0; i < o.length; i++) {
+    if (n[i][0] !== o[i][0]) return "major";
+    if (n[i][1] !== o[i][1]) kind = "minor";
+  }
+  return kind;
 }
 
 // ---- rule texts (the agent cites these) ---------------------------------------------------
@@ -390,7 +513,8 @@ export function evaluate(policy, facts) {
   }
 
   const humanKinds = new Set(policy.dependency_bumps?.human || []);
-  const badBumps = (facts.dependencyChanges || []).filter((c) => humanKinds.has(c.kind));
+  // A dependency file the gate could not read is never waved through, whatever the policy lists.
+  const badBumps = (facts.dependencyChanges || []).filter((c) => humanKinds.has(c.kind) || c.kind === "unparsable");
   if (badBumps.length && !humanOk) {
     block(d, "§2.2", `§2.2 dependency changes need a human approval: ${badBumps.map((c) => `${c.package} (${c.kind})`).join(", ")}`);
   } else if (badBumps.length) {

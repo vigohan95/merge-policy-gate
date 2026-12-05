@@ -112,13 +112,17 @@ forge webtrigger create -e development -f verdict-feed
 - Verdicts are only *Required* on Premium; elsewhere they are advisory but visible.
 - The Jira status of the linked work item is not checked by the merge check itself (scope split above). A key in
   the branch or title can be required; status rules apply when a status is supplied through the MCP tool.
-- Dependency bumps (§2.2) are read from `requirements*.txt` (PEP 508 lines; the first version in a range is compared,
-  a line without a version is still an add or remove), `package.json` (dependencies, dev, optional and peer),
-  `pyproject.toml` (PEP 621 dependencies and extras, PEP 735 groups, Poetry tables), `Cargo.toml` (dependency, dev,
-  build, `target.<cfg>` and `[workspace.dependencies]` tables, parsed with a real TOML parser) and `go.mod`
-  (`require`, `replace`, `exclude`). Each entry is compared where it is declared, so a same-named optional or target
-  entry cannot mask a bump of the main one. A dependency file that does not parse counts as a change that needs a
-  human. Lock files are not read.
+- Dependency bumps (§2.2) are read from `requirements*.txt` (PEP 508 lines), `package.json` (dependencies, dev,
+  optional and peer), `pyproject.toml` (PEP 621 dependencies and extras, PEP 735 groups, Poetry tables including
+  multiple-constraint arrays), `Cargo.toml` (dependency, dev, build, `target.<cfg>` and `[workspace.dependencies]`
+  tables, parsed with a real TOML parser) and `go.mod` (`require`, `replace`, `exclude`). Each entry is compared
+  where it is declared and under its environment marker, so a same-named optional, target or other-Python entry
+  cannot mask a bump of the main one. The whole constraint is compared: raising only an upper bound by a major
+  version is major, and a change of source (npm alias target, git ref, `package` rename, path to `workspace = true`,
+  extras, a `replace` target) needs a human. setuptools `dynamic` dependency files are followed when the same pull
+  request changes them; dynamic dependencies from a source the gate cannot read make any `pyproject.toml` change
+  need a human. A dependency file or line that does not parse is reported as `unparsable` and always needs a human.
+  Out of scope: lock files, and the `go`, `toolchain`, `tool` and `retract` lines of `go.mod`.
 - The policy is read from the destination branch's head commit at evaluation time.
 
 MIT License.

@@ -24,8 +24,8 @@ In Forge hosted storage (`storage:app`, data stays inside Atlassian's infrastruc
 
 No account IDs, names, e-mail addresses or other personal data are stored. The verdict records and the Jira index
 change only when the merge check runs; live evaluations from the card, the settings page, the agent or MCP are
-returned, not stored. The card also caches the repository UUID mapping the first time it resolves one. Everything is
-removed when the app is uninstalled (Forge storage is deleted with the installation).
+returned, not stored. The card also caches the repository UUID mapping the first time it resolves one. When the app is
+uninstalled, Forge keeps the app's storage for 28 days so a reinstall can recover it, then deletes it.
 
 ## Who can see the data
 
