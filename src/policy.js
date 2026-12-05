@@ -529,10 +529,16 @@ export async function dependencyChanges(policy, diffstat, read) {
       }
     }
   }
-  if (pyprojects.size > 50) {
-    out.push({ package: `${pyprojects.size} pyproject.toml files to follow (more than 50)`, kind: "unparsable" });
+  // The probe budget counts lookups, not findings: a docs-only pull request in a deep tree makes many lookups that
+  // all come back empty. They run in parallel; only past the budget is the pull request sent to a human, with its
+  // own reason.
+  const PROBE_BUDGET = 200;
+  const probes = [...pyprojects].filter((p) => !byPath.has(p));
+  if (probes.length > PROBE_BUDGET) {
+    out.push({ package: `too many directories to search for pyproject.toml (${probes.length}, budget ${PROBE_BUDGET})`, kind: "unparsable" });
     return out;
   }
+  await Promise.all(probes.map((p) => readOnce("old", p)));
 
   const seen = new Set();
   const combined = new Set();
@@ -560,7 +566,18 @@ export async function dependencyChanges(policy, diffstat, read) {
     if (same) {
       for (const r of oldRefs) {
         const target = byPath.get(r);
-        if (target) await classify(target, "requirements.txt");
+        if (!target) continue;
+        if (target.old === target.new || !target.old || !target.new) {
+          await classify(target, "requirements.txt");
+        } else if (!done.has(r)) {
+          // The referenced file was renamed while the pyproject.toml still points at the old path: what gets
+          // installed is what sits at that path on each side, which on the new side may be nothing.
+          done.set(r, "requirements.txt");
+          const o = await readOnce("old", r);
+          const n = await readOnce("new", r);
+          if (o === null || o === undefined || n === null || n === undefined) out.push({ package: `${r} (dynamic dependency file of ${newPath || oldPath} missing after the change)`, kind: "unparsable" });
+          else out.push(...classifyDependencyDiff(o, n, r, "requirements.txt"));
+        }
       }
     } else {
       // The pyproject points somewhere else now (moved, re-pointed, or dynamic only on one side): compare what the

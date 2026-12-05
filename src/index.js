@@ -94,7 +94,10 @@ export async function pullRequestsForJira(key) {
   const pullRequests = [];
   for (const e of entries) {
     const rec = await kvs.get(verdictKey(`${e.workspace}/${e.repo}`, e.prId)).catch(() => null);
-    pullRequests.push(rec || e);
+    // The index only grows, so a pull request re-linked to another work item still has an entry here; the current
+    // record decides whether it belongs to this key.
+    if (!belongsTo(rec, idx.key)) continue;
+    pullRequests.push(rec);
   }
   return { key: idx.key, updatedAt: idx.updatedAt, pullRequests };
 }
@@ -247,6 +250,11 @@ async function servable(workspace, repository, cache = new Map()) {
     cache.set(name, getRepository(encodeURIComponent(ws), encodeURIComponent(rp)).then((r) => r.is_private === false).catch(() => false));
   }
   return cache.get(name);
+}
+
+/** True when a stored verdict record is currently linked to this Jira key. */
+export function belongsTo(rec, key) {
+  return Boolean(rec) && String(rec.facts?.jira?.key || "").toUpperCase() === String(key).toUpperCase();
 }
 
 /**

@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyDependencyDiff, dependencyChanges, bumpKind, pathMatches, evaluate, DEFAULT_POLICY } from "../src/policy.js";
-import { publicJiraView } from "../src/index.js";
+import { publicJiraView, belongsTo } from "../src/index.js";
 
 const base = { changedFiles: ["x"], changedLines: 10, draft: false, approvalsByOthers: 0, dependencyChanges: [], jira: null };
 const held = (changes) => evaluate(DEFAULT_POLICY, { ...base, dependencyChanges: changes }).violated.includes("§2.2");
@@ -122,4 +122,41 @@ test("feed ?jira=: updatedAt comes from the records returned, and is left out wh
   assert.deepEqual(publicJiraView("KAN-3", []), { key: "KAN-3", pullRequests: [] });
   const prs = [{ evaluatedAt: "2026-12-05T04:29:24.593Z" }, { evaluatedAt: "2026-12-04T01:00:00.000Z" }];
   assert.equal(publicJiraView("KAN-3", prs).updatedAt, "2026-12-05T04:29:24.593Z");
+});
+
+// ---- push12 review (Codex) -----------------------------------------------------------------
+
+test("a referenced file moved away unchanged while the pyproject still points at it needs a human", async () => {
+  const r = repo(
+    { "app/pyproject.toml": pyproject("deps.txt"), "app/deps.txt": "httpx==1.0.0\n" },
+    { "app/pyproject.toml": pyproject("deps.txt"), "archive/deps.txt": "httpx==1.0.0\n" },
+    { "app/deps.txt": "archive/deps.txt" },
+  );
+  const c = await dependencyChanges(globPolicy, r.diffstat, r.read);
+  assert.equal(held(c), true, JSON.stringify(c));
+});
+
+test("a docs-only pull request in a deep tree is not held by the pyproject search", async () => {
+  const oldF = {};
+  const newF = {};
+  for (let i = 0; i < 17; i++) { oldF[`services/team${i}/app/src/readme.md`] = "a"; newF[`services/team${i}/app/src/readme.md`] = "b"; }
+  const r = repo(oldF, newF);
+  assert.deepEqual(await dependencyChanges(globPolicy, r.diffstat, r.read), []);
+  // past the probe budget the reason says so
+  const o2 = {};
+  const n2 = {};
+  for (let i = 0; i < 60; i++) { o2[`a${i}/b/c/d/x.md`] = "a"; n2[`a${i}/b/c/d/x.md`] = "b"; }
+  const r2 = repo(o2, n2);
+  const c2 = await dependencyChanges(globPolicy, r2.diffstat, r2.read);
+  assert.equal(c2.length, 1);
+  assert.match(c2[0].package, /too many directories/);
+});
+
+test("a record re-linked to another work item no longer belongs to the old key", () => {
+  const rec = { facts: { jira: { key: "KAN-2" } } };
+  assert.equal(belongsTo(rec, "KAN-2"), true);
+  assert.equal(belongsTo(rec, "kan-2"), true);
+  assert.equal(belongsTo(rec, "KAN-1"), false);
+  assert.equal(belongsTo({ facts: { jira: null } }, "KAN-1"), false);
+  assert.equal(belongsTo(null, "KAN-1"), false);
 });

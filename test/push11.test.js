@@ -73,7 +73,10 @@ test("dynamic deps: a renamed dependency file is matched by its old and new path
     { "deps/a.txt": "deps/b.txt" },
   );
   const c = await dependencyChanges(DEFAULT_POLICY, r.diffstat, r.read);
-  assert.deepEqual(c, [{ package: "httpx", kind: "major" }]);
+  // push12: the pyproject.toml still points at deps/a.txt, which is gone on the new side
+  assert.equal(c.length, 1);
+  assert.equal(c[0].kind, "unparsable");
+  assert.equal(held(c), true);
 });
 
 test("dynamic deps: setup.py next to a pyproject with an unknown dynamic source needs a human", async () => {
