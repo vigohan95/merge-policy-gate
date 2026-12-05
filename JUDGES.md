@@ -39,7 +39,7 @@ Both apps are shared from the production environment; the installation links are
 3. In a repository: **Repository settings → Merge checks → Custom merge checks** → enable *Merge Policy Gate*. On
    Premium you can mark it *Required*; on Free and Standard it is advisory and still shows every verdict.
 4. **Repository settings → Forge apps → Merge Policy Gate** opens the settings page: whether `MERGE-POLICY.md` exists on
-   the default branch, the parsed rules, the starter file (copy it), and a *Dry-run* button per open pull request.
+   the default branch, the parsed rules, the starter file (copy it), and a *Dry-run* button for each of the first 20 open pull requests (the result is shown, not saved).
 5. Commit the starter `MERGE-POLICY.md` to the default branch (the settings page shows it; the agent and the MCP tool
    return it too), then push any pull request. The verdict appears in the merge-checks card within ~20 s and in the
    *Merge Policy Gate* sidebar card.

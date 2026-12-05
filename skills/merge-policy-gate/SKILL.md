@@ -67,7 +67,7 @@ Run `/mcp` in Claude Code to sign in and pick the site. Any client that speaks s
 | §2.1 | protected paths need a human approval | approval by a non-author, or split |
 | §2.2 | major bumps / added / removed packages need a human approval; patch and minor are automatic | approval, or split |
 | §3.4 | size limits (lines, files) | split, or raise limits on the destination branch |
-| §3.5 | drafts do not merge | mark ready for review |
+| §3.5 | drafts do not merge while `block_drafts` is on (the default) | mark ready for review |
 | §3.6 | what counts as a human approval | more approvals by non-authors |
 | §4.1 | Jira key required in branch or title; optional allowed statuses | add the key; transition the work item |
 | §5.1 | every verdict cites its rules | informational |

@@ -51,7 +51,7 @@ test("dependency classification for requirements and package.json", () => {
   const pj = classifyDependencyDiff('{"dependencies":{"react":"18.2.0"}}', '{"dependencies":{"react":"18.3.1"},"devDependencies":{"vitest":"2.0.0"}}', "package.json");
   assert.deepEqual(pj, [
     { package: "react", kind: "minor" },
-    { package: "vitest", kind: "add" },
+    { package: "vitest (devDependencies)", kind: "add" },
   ]);
   let d = evaluate(DEFAULT_POLICY, { ...base, dependencyChanges: [{ package: "httpx", kind: "major" }] });
   assert.deepEqual(d.violated, ["§2.2"]);
@@ -140,7 +140,7 @@ rich = { version = "^13.7", extras = ["jupyter"] }
   assert.deepEqual(classifyDependencyDiff(pyOld, pyNew, "pyproject.toml"), [
     { package: "fastapi", kind: "minor" },
     { package: "httpx", kind: "major" },
-    { package: "ruff", kind: "add" },
+    { package: "ruff (optional-dependencies.dev)", kind: "add" },
   ]);
 
   const cargoOld = `[package]
@@ -158,7 +158,7 @@ winapi = "0.3"
   assert.deepEqual(classifyDependencyDiff(cargoOld, cargoNew, "Cargo.toml"), [
     { package: "serde", kind: "patch" },
     { package: "tokio", kind: "major" },
-    { package: "winapi", kind: "remove" },
+    { package: "winapi (target.cfg(windows).dependencies)", kind: "remove" },
   ]);
   // the package's own version is not a dependency
   assert.deepEqual(classifyDependencyDiff(cargoOld, cargoOld.replace('version = "0.1.0"', 'version = "9.0.0"'), "Cargo.toml"), []);
@@ -189,4 +189,76 @@ test("requirements lines with lower bounds and extras are classified", () => {
     { package: "httpx", kind: "major" },
     { package: "requests", kind: "minor" },
   ]);
+});
+
+// Regressions from review (2026-12-05): a bump hidden behind a same-named entry elsewhere in the file must still hold.
+test("§2.2 holds a main bump that a same-named optional or target entry used to hide", () => {
+  const holds = (changes) => evaluate(DEFAULT_POLICY, { changedFiles: ["x"], changedLines: 1, approvalsByOthers: 0, dependencyChanges: changes });
+
+  const py = (v) => `[project]
+name = "demo"
+description = """
+Talks to services.
+httpx==9.9 is mentioned here but is not a dependency.
+"""
+dependencies = ["httpx==${v}"]
+[project.optional-dependencies]
+socks = ["httpx==0.27.0"]
+[dependency-groups]
+dev = [{ include-group = "lint" }, "pytest>=8"]
+lint = ["ruff>=0.4"]
+`;
+  const pyChanges = classifyDependencyDiff(py("0.27.0"), py("1.0.0"), "pyproject.toml");
+  assert.deepEqual(pyChanges, [{ package: "httpx", kind: "major" }]);
+  assert.equal(holds(pyChanges).violated.includes("§2.2"), true);
+  // an include-group entry and description text are not packages
+  assert.deepEqual(classifyDependencyDiff(py("0.27.0"), py("0.27.0").replace('include-group = "lint"', 'include-group = "docs"'), "pyproject.toml"), []);
+
+  const cargo = (v) => `[package]
+name = "demo"
+version = "0.1.0"
+[package.metadata.dependencies]
+serde = "9"
+[dependencies]
+tokio = "${v}"
+[target.'cfg(unix)'.dependencies]
+tokio = "1.36"
+`;
+  const cargoChanges = classifyDependencyDiff(cargo("1.36"), cargo("2.0"), "Cargo.toml");
+  assert.deepEqual(cargoChanges, [{ package: "tokio", kind: "major" }]);
+  assert.equal(holds(cargoChanges).violated.includes("§2.2"), true);
+  // [package.metadata.*] is free-form tool config, not a dependency table
+  assert.deepEqual(classifyDependencyDiff(cargo("1.36"), cargo("1.36").replace('serde = "9"', 'serde = "10"'), "Cargo.toml"), []);
+});
+
+test("go.mod replace and exclude changes, quoted paths, bare requirement lines", () => {
+  const go = `module example.com/demo
+
+require "golang.org/x/net" v0.20.0 // indirect
+
+replace golang.org/x/net => golang.org/x/net v0.20.0
+`;
+  // quoting a path is not a change
+  assert.deepEqual(classifyDependencyDiff(go, go.replace('"golang.org/x/net" v0.20.0', "golang.org/x/net v0.20.0"), "go.mod"), []);
+  assert.deepEqual(classifyDependencyDiff(go, go.replace("=> golang.org/x/net v0.20.0", "=> github.com/fork/net v0.20.0"), "go.mod"), [
+    { package: "golang.org/x/net (replace)", kind: "major" },
+  ]);
+  assert.deepEqual(classifyDependencyDiff(go, go.replace("=> golang.org/x/net v0.20.0", "=> golang.org/x/net v0.20.1"), "go.mod"), [
+    { package: "golang.org/x/net (replace)", kind: "patch" },
+  ]);
+  assert.deepEqual(classifyDependencyDiff(go, go + "\nexclude (\n\tgolang.org/x/net v0.19.0\n)\n", "go.mod"), [
+    { package: "golang.org/x/net@v0.19.0 (exclude)", kind: "add" },
+  ]);
+  assert.deepEqual(classifyDependencyDiff(go, go.replace(/\nreplace .*\n/, "\n"), "go.mod"), [
+    { package: "golang.org/x/net (replace)", kind: "remove" },
+  ]);
+
+  // a new unpinned line in requirements.txt is an added package; options and comments are not
+  assert.deepEqual(classifyDependencyDiff("httpx==0.27.0\n", "httpx==0.27.0\nrich\n-r dev.txt\n# numpy\n"), [{ package: "rich", kind: "add" }]);
+});
+
+test("an unparsable dependency file needs a human", () => {
+  const changes = classifyDependencyDiff('[dependencies]\ntokio = "1.36"\n', '[dependencies\ntokio = "2.0"\n', "Cargo.toml");
+  assert.equal(changes.length >= 1, true);
+  assert.equal(changes.some((c) => DEFAULT_POLICY.dependency_bumps.human.includes(c.kind)), true);
 });

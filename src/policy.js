@@ -10,6 +10,7 @@
 //
 // The YAML subset we parse is deliberately small (scalars, lists, one level of nesting), so the
 // app ships without a YAML dependency and a policy file can never pull in arbitrary code.
+import { parse as parseToml } from "smol-toml";
 
 export const DEFAULT_POLICY = Object.freeze({
   version: 1,
@@ -184,8 +185,11 @@ function globToRegex(glob) {
 
 // ---- dependency bumps ---------------------------------------------------------------------
 
-// requirements*.txt lines such as `httpx==0.27.0`, `httpx>=0.27` or `httpx[http2]~=0.27`; the first version is compared.
-const PIN_LINE = /^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]*\])?\s*(?:===|==|~=|>=)\s*([0-9][^\s,;#]*)/;
+// Each parser returns { key: version }. The key carries where the dependency is declared ("name" for the main
+// list, "name (where)" otherwise), so a main dependency and a same-named optional, group or target dependency are
+// compared separately and one cannot hide a bump of the other. A dependency without a version (a bare name, a path
+// or git source, `workspace = true`) is recorded as "", so adding or removing it is still seen; a change from or to
+// "" counts as major because nothing was pinned.
 
 /** Return [{ package, kind }] with kind in patch | minor | major | add | remove. */
 export function classifyDependencyDiff(oldText, newText, fileName = "requirements.txt") {
@@ -201,159 +205,147 @@ export function classifyDependencyDiff(oldText, newText, fileName = "requirement
   return out;
 }
 
+const PARSERS = {
+  "package.json": packageJsonPins,
+  "pyproject.toml": (t) => tomlPins(t, pyprojectFrom),
+  "Cargo.toml": (t) => tomlPins(t, cargoFrom),
+  "go.mod": goModPins,
+};
+
 function pins(text, fileName) {
   if (!text) return {};
   const base = fileName.split("/").pop();
-  if (base === "package.json") return packageJsonPins(text);
-  if (base === "pyproject.toml") return pyprojectPins(text);
-  if (base === "Cargo.toml") return cargoPins(text);
-  if (base === "go.mod") return goModPins(text);
+  try {
+    return (PARSERS[base] || requirementsPins)(text);
+  } catch {
+    // A dependency file the gate cannot read is not waved through: it shows up as a change that needs a human.
+    return { [`${base} (could not be parsed)`]: String(text.length) };
+  }
+}
+
+const at = (name, where) => (where ? `${name} (${where})` : name);
+
+/** requirements*.txt: one PEP 508 requirement per line; options (-r, -e, --hash), URLs without a name and comments are skipped. */
+function requirementsPins(text) {
   const map = {};
-  for (const line of text.split(/\r?\n/)) {
-    const m = PIN_LINE.exec(line);
-    if (m) map[m[1].toLowerCase()] = m[2];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/(^|\s)#.*$/, "").trim();
+    if (!line || line.startsWith("-") || /^[a-z+]+:\/\//i.test(line)) continue;
+    const p = pep508(line);
+    if (p) map[p[0]] = p[1];
   }
   return map;
 }
 
 function packageJsonPins(text) {
+  const j = JSON.parse(text);
   const map = {};
-  try {
-    const j = JSON.parse(text);
-    for (const section of ["dependencies", "devDependencies"]) {
-      for (const [k, v] of Object.entries(j[section] || {})) map[k.toLowerCase()] = String(v);
-    }
-  } catch {
-    // unparsable JSON: treat as no pins; the size rules still apply
+  for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+    for (const [k, v] of Object.entries(j[section] || {})) map[at(k.toLowerCase(), section === "dependencies" ? "" : section)] = String(v);
   }
   return map;
 }
 
-// A dependency without a version (a bare name, a path or git source) is recorded as "", so adding or
-// removing it is still seen; a version change from or to "" counts as major because nothing was pinned.
+const pyName = (n) => String(n).toLowerCase().replace(/[-_.]+/g, "-");
 
-/** PEP 508 string such as `httpx[http2]>=0.27,<1` → [name, first version or ""]. */
+/** PEP 508 string such as `httpx[http2]>=0.27,<1` → [normalised name, first version or ""]. */
 function pep508(spec) {
-  const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*\(?\s*(?:(?:===|==|~=|>=|<=|!=|<|>)\s*([0-9][^\s,;)]*))?/.exec(spec);
-  return m ? [m[1].toLowerCase().replace(/[-_.]+/g, "-"), m[2] || ""] : null;
+  const m = /^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[[^\]]*\])?\s*\(?\s*(?:(?:===|==|~=|>=|<=|!=|<|>)\s*([0-9][^\s,;)]*))?/.exec(spec);
+  return m ? [pyName(m[1]), m[2] || ""] : null;
+}
+
+function tomlPins(text, collect) {
+  const map = {};
+  collect(parseToml(text), (name, where, version) => { map[at(name, where)] = version; });
+  return map;
+}
+
+/** Version of a Cargo or Poetry entry: `"1.2"` or `{ version = "1.2", ... }`; "" when there is none. */
+const entryVersion = (v) => (typeof v === "string" ? v : typeof v?.version === "string" ? v.version : "");
+const isTable = (v) => v && typeof v === "object" && !Array.isArray(v);
+
+/** pyproject.toml: PEP 621 [project] dependencies and optional-dependencies, PEP 735 [dependency-groups], Poetry tables. */
+function pyprojectFrom(doc, put) {
+  const strings = (list, where) => {
+    for (const s of Array.isArray(list) ? list : []) {
+      if (typeof s !== "string") continue; // PEP 735 `{ include-group = "x" }` names a group, not a package
+      const p = pep508(s);
+      if (p) put(p[0], where, p[1]);
+    }
+  };
+  strings(doc.project?.dependencies, "");
+  for (const [extra, list] of Object.entries(isTable(doc.project?.["optional-dependencies"]) ? doc.project["optional-dependencies"] : {})) {
+    strings(list, `optional-dependencies.${extra}`);
+  }
+  for (const [group, list] of Object.entries(isTable(doc["dependency-groups"]) ? doc["dependency-groups"] : {})) {
+    strings(list, `dependency-groups.${group}`);
+  }
+  const poetry = doc.tool?.poetry;
+  const poetryTable = (table, where) => {
+    for (const [name, v] of Object.entries(isTable(table) ? table : {})) {
+      if (name.toLowerCase() !== "python") put(pyName(name), where, entryVersion(v));
+    }
+  };
+  poetryTable(poetry?.dependencies, "");
+  poetryTable(poetry?.["dev-dependencies"], "poetry.dev-dependencies");
+  for (const [group, g] of Object.entries(isTable(poetry?.group) ? poetry.group : {})) poetryTable(g?.dependencies, `poetry.group.${group}`);
+}
+
+const CARGO_TABLES = ["dependencies", "dev-dependencies", "build-dependencies"];
+
+/** Cargo.toml: [dependencies], [dev-dependencies], [build-dependencies], their [target.<cfg>] forms and [workspace.dependencies]. */
+function cargoFrom(doc, put) {
+  const tables = (owner, prefix) => {
+    for (const t of CARGO_TABLES) {
+      for (const [name, v] of Object.entries(isTable(owner?.[t]) ? owner[t] : {})) {
+        put(name, prefix + (t === "dependencies" && !prefix ? "" : t), entryVersion(v));
+      }
+    }
+  };
+  tables(doc, "");
+  for (const [cfg, owner] of Object.entries(isTable(doc.target) ? doc.target : {})) tables(owner, `target.${cfg}.`);
+  for (const [name, v] of Object.entries(isTable(doc.workspace?.dependencies) ? doc.workspace.dependencies : {})) {
+    put(name, "workspace.dependencies", entryVersion(v));
+  }
 }
 
 /**
- * Walk a TOML file line by line: section headers, `key = value` pairs, and arrays that span lines.
- * Enough for dependency tables; it is not a general TOML parser.
+ * go.mod: `require`, `replace` and `exclude` directives, single-line and in blocks. A /v2 path change shows as
+ * remove + add; a replace whose target moves counts as major; adding or dropping an exclude needs review too.
  */
-function tomlEntries(text) {
-  const out = [];
-  let section = "";
-  let pending = null; // { key, buf, depth } while an array is open
-  for (const raw of text.split(/\r?\n/)) {
-    const line = stripTomlComment(raw);
-    if (pending) {
-      pending.buf += "\n" + line;
-      pending.depth += bracketDelta(line);
-      if (pending.depth <= 0) { out.push({ section, key: pending.key, value: pending.buf }); pending = null; }
-      continue;
-    }
-    const h = /^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*$/.exec(line);
-    if (h) { section = h[1].replace(/\s*\.\s*/g, ".").replace(/["']/g, ""); continue; }
-    const kv = /^\s*("[^"]+"|'[^']+'|[A-Za-z0-9_.\-]+)\s*=\s*(.*)$/.exec(line);
-    if (!kv) continue;
-    const key = kv[1].replace(/^["']|["']$/g, "");
-    const value = kv[2];
-    const depth = value.trimStart().startsWith("[") ? bracketDelta(value) : 0;
-    if (depth > 0) pending = { key, buf: value, depth };
-    else out.push({ section, key, value });
-  }
-  return out;
-}
-
-function stripTomlComment(line) {
-  let q = null;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (q) { if (c === q) q = null; }
-    else if (c === '"' || c === "'") q = c;
-    else if (c === "#") return line.slice(0, i);
-  }
-  return line;
-}
-
-function bracketDelta(s) {
-  let d = 0;
-  let q = null;
-  for (const c of s) {
-    if (q) { if (c === q) q = null; }
-    else if (c === '"' || c === "'") q = c;
-    else if (c === "[") d++;
-    else if (c === "]") d--;
-  }
-  return d;
-}
-
-const tomlStrings = (value) => [...value.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2]);
-
-/** Version from `"1.2"` or an inline table `{ version = "1.2", features = [...] }`; "" when there is none. */
-function tomlVersion(value) {
-  const v = value.trim();
-  if (v.startsWith("{")) {
-    const m = /\bversion\s*=\s*["']([^"']*)["']/.exec(v);
-    return m ? m[1] : "";
-  }
-  const s = tomlStrings(v);
-  return s.length ? s[0] : "";
-}
-
-/** pyproject.toml: PEP 621 [project] dependencies and optional-dependencies, PEP 735 [dependency-groups], Poetry tables. */
-function pyprojectPins(text) {
-  const map = {};
-  const addSpec = (spec) => { const p = pep508(spec); if (p) map[p[0]] = p[1]; };
-  for (const { section, key, value } of tomlEntries(text)) {
-    if (section === "project" && key === "dependencies") tomlStrings(value).forEach(addSpec);
-    else if (section === "project.optional-dependencies" || section === "dependency-groups") tomlStrings(value).forEach(addSpec);
-    else if (/^tool\.poetry\.(?:dependencies|dev-dependencies|group\.[^.]+\.dependencies)$/.test(section) && key.toLowerCase() !== "python") {
-      map[key.toLowerCase().replace(/[-_.]+/g, "-")] = tomlVersion(value);
-    }
-  }
-  return map;
-}
-
-/** Cargo.toml: [dependencies], [dev-dependencies], [build-dependencies], their target.* and workspace forms, and [dependencies.name] tables. */
-function cargoPins(text) {
-  const map = {};
-  for (const { section, key, value } of tomlEntries(text)) {
-    if (/(?:^|\.)(?:dev-|build-)?dependencies$/.test(section)) {
-      map[key] = tomlVersion(value);
-    } else {
-      const t = /(?:^|\.)(?:dev-|build-)?dependencies\.([^.]+)$/.exec(section);
-      if (t) {
-        if (!(t[1] in map)) map[t[1]] = "";
-        if (key === "version") map[t[1]] = tomlVersion(value);
-      }
-    }
-  }
-  return map;
-}
-
-/** go.mod: `require path v1.2.3` lines and `require ( ... )` blocks. A /v2 path change shows as remove + add. */
 function goModPins(text) {
   const map = {};
-  let inBlock = false;
+  const unq = (s) => s.replace(/^"(.*)"$/, "$1");
+  let block = null;
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/\/\/.*$/, "").trim();
-    if (inBlock) {
-      if (line === ")") { inBlock = false; continue; }
-      const m = /^(\S+)\s+(v\S+)$/.exec(line);
-      if (m) map[m[1]] = m[2];
-      continue;
+    let line = raw.replace(/\/\/.*$/, "").trim();
+    if (!line) continue;
+    if (block) {
+      if (line === ")") { block = null; continue; }
+    } else {
+      const m = /^(require|replace|exclude)\b\s*(.*)$/.exec(line);
+      if (!m) continue;
+      if (m[2] === "(") { block = m[1]; continue; }
+      line = m[2];
     }
-    if (/^require\s*\($/.test(line)) { inBlock = true; continue; }
-    const m = /^require\s+(\S+)\s+(v\S+)$/.exec(line);
-    if (m) map[m[1]] = m[2];
+    const verb = block || /^(require|replace|exclude)/.exec(raw.trim())[1];
+    if (verb === "require") {
+      const r = /^(\S+)\s+(v\S+)$/.exec(line);
+      if (r) map[unq(r[1])] = r[2];
+    } else if (verb === "exclude") {
+      const r = /^(\S+)\s+(v\S+)$/.exec(line);
+      if (r) map[`${unq(r[1])}@${r[2]} (exclude)`] = "excluded";
+    } else {
+      const r = /^(\S+)(?:\s+(v\S+))?\s*=>\s*(\S+)(?:\s+(v\S+))?$/.exec(line);
+      if (r) map[at(unq(r[1]) + (r[2] ? `@${r[2]}` : ""), "replace")] = `=> ${unq(r[3])} ${r[4] || ""}`.trim();
+    }
   }
   return map;
 }
 
 export function bumpKind(oldV, newV) {
+  const target = (v) => (String(v).startsWith("=> ") ? String(v).split(/\s+/)[1] : null); // go.mod replace "=> path version"
+  if (target(oldV) !== target(newV)) return "major";
   if (!/\d/.test(String(oldV)) || !/\d/.test(String(newV))) return "major";
   const nums = (v) => (String(v).match(/\d+/g) || []).slice(0, 3).map(Number).concat([0, 0, 0]);
   const o = nums(oldV);
