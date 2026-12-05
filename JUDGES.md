@@ -58,8 +58,8 @@ Quick checks to try:
 ### Merge Gate Explainer (Jira + Rovo)
 
 1. Open the installation link from the Devpost page, pick a Jira site with Rovo enabled. The Explainer is in Marketplace
-   review, and Forge turns off install links for an app once it is submitted there, so the link installs an identical
-   unlisted copy, *Merge Gate Explainer judges* (app `065314e6-f0ea-4b6c-bd95-84d37f955d05`, same source). Scopes: `storage:app`, `read:jira-work`, and the
+   review, and Forge turns off install links for an app once it is submitted there, so the link installs an unlisted
+   copy, *Merge Gate Explainer judges* (app `065314e6-f0ea-4b6c-bd95-84d37f955d05`, the same verdict tools with our demo feed preset). Scopes: `storage:app`, `read:jira-work`, and the
    read-only Teamwork Graph scopes `read:graph:issue:jira`, `read:graph:issue-status:jira`,
    `read:graph:pull-request:external`, `read:graph:user:atlassian`.
 2. Open Rovo chat, change agent → **Merge Gate Explainer**.

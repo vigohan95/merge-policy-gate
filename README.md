@@ -122,15 +122,20 @@ forge webtrigger create -e development -f verdict-feed
   cannot mask a bump of the main one. The whole constraint is compared: raising only an upper bound by a major
   version is major, and a change of source (npm alias target, git ref, `package` rename, path to `workspace = true`,
   extras, a `replace` target, a `-r`/`-c`/`-e`/index option in requirements) needs a human. npm ranges are compared
-  the way npm expands them (`^0.2` to `^0.3` is major, `1.x` and `1.*` are the same), Cargo the same way with a bare
-  version read as `^`, and a Python `~=` keeps its precision (`~=1.2` to `~=1.2.0` is major). Two constraints on one
-  package under one marker are both kept. setuptools `dynamic` dependency files are followed for every
-  `pyproject.toml` the policy lists, changed or not: a pull request that edits only the referenced file is read, with
-  `./` and subdirectories resolved and renames matched by old and new path. When the dynamic source is not a
+  the way npm expands them (`^0.2` to `^0.3` is major, `1.x` and `1.*` are the same), Cargo the same way with only a
+  bare version read as `^` (`1.*` to `1.0.*` is major), a range no version satisfies is major, and a Python `~=`
+  keeps its precision (`~=1.2` to `~=1.2.0` is major). Two constraints on one package under one marker are both
+  kept. setuptools `dynamic` dependency files are followed from a `pyproject.toml` the policy names by exact path
+  (changed or not), one the pull request touches, and, when the policy lists a glob such as `**/pyproject.toml`
+  (`**/` matches any depth, the root included), the one in the directory of each changed file or any parent
+  directory. A pull request that edits only the referenced file is therefore read, with `./` and subdirectories
+  resolved, renames matched by old and new path, and a moved `pyproject.toml` resolved against its old and new
+  directory. A `pyproject.toml` elsewhere that points at a file through `../` must be listed by exact path. A
+  dependency file the diff says exists but that cannot be read is `unparsable`. When the dynamic source is not a
   setuptools `file` (a build backend plugin, `setup.py`), a change to the parsed TOML of `pyproject.toml` (not to a
   comment) or to `setup.py`/`setup.cfg` next to it needs a human; other files such a backend reads are not followed.
   A dependency file or line that does not parse (an unpaired quote in `go.mod`, a `replace` without a version whose
-  target is not a local path) is reported as `unparsable` and always needs a human. Go pseudo-versions change their
+  target is not a local path, a local-directory `replace` with a version) is reported as `unparsable` and always needs a human. Go pseudo-versions change their
   timestamp and commit on every snapshot, so a new snapshot is graded major: a conservative hold, not a semver claim.
   Out of scope: lock files, npm `overrides`, Cargo `[patch]`, and the `module`, `go`, `toolchain`, `tool`, `retract`,
   `godebug` and `ignore` lines of `go.mod`.

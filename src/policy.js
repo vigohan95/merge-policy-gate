@@ -174,10 +174,15 @@ export function pathMatches(path, patterns) {
   return false;
 }
 
+// `**/` is any number of directories, including none, so `**/pyproject.toml` also matches the root file and
+// `services/app/pyproject.toml`; a lone `*` stays inside one directory.
 function globToRegex(glob) {
   let re = "";
-  for (const c of glob) {
-    if (c === "*") re += "[^/]*";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*" && glob[i + 1] === "*") {
+      if (glob[i + 2] === "/") { re += "(?:.*/)?"; i += 2; } else { re += ".*"; i += 1; }
+    } else if (c === "*") re += "[^/]*";
     else if (c === "?") re += "[^/]";
     else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
@@ -434,19 +439,29 @@ export function repoPath(dir, rel) {
 
 /**
  * Every §2.2 change of one pull request. `diffstat` is Bitbucket's list ({ old: {path}, new: {path} }), `read(side,
- * path)` returns a file's text on the destination ("old") or source ("new") commit, or null.
+ * path)` returns a file's text on the destination ("old") or source ("new") commit, or null when it is not there.
  *
  * 1. Files the policy lists as dependency files are compared old path against new path, so a rename is one change.
- * 2. Every pyproject.toml the policy lists, or that the pull request touches, is read even when it did not change:
- *    the files its setuptools `dynamic` dependencies point at (from either side) are dependency files too, read as
- *    requirements, matched against the diff by their old or new path. A pull request that edits only such a file is
- *    therefore seen. When the dynamic source is unknown, a changed setup.py or setup.cfg next to it needs a human.
- * Each changed file is classified once, however many pyproject.toml files point at it.
+ *    A side the diffstat says exists but that reads back as null is unparsable, not empty. A rename that changes
+ *    the file's role (`project.toml` -> `pyproject.toml`, or into another format) compares what each side declares
+ *    in its own role, so dependencies that only now take effect count as added.
+ * 2. pyproject.toml files are followed for setuptools `dynamic` dependency files: every one the policy names by an
+ *    exact path (read even when unchanged), every one the pull request touches, and, for a glob such as
+ *    `**\/pyproject.toml`, the pyproject.toml in the directory of each changed file and in each of its parents.
+ *    Each side is resolved against its own directory, so moving a pyproject.toml re-points its relative files.
+ *    When both sides point at the same files, each changed one is classified as requirements; when they point at
+ *    different files, everything the old side pointed at is compared with everything the new side points at.
+ *    When the dynamic source is unknown, a changed setup.py or setup.cfg next to it needs a human.
+ * Each changed file is classified once, however many pyproject.toml files point at it; a file that is both listed
+ * in another format and referenced as a requirements file is reported as ambiguous and needs a human.
  */
 export async function dependencyChanges(policy, diffstat, read) {
-  const patterns = policy.dependency_files || [];
+  const patterns = (policy.dependency_files || []).filter((p) => typeof p === "string");
   const isDep = (p) => Boolean(p) && pathMatches(p, patterns);
-  const isPyproject = (p) => Boolean(p) && p.split("/").pop() === "pyproject.toml";
+  const base = (p) => String(p).split("/").pop();
+  const isPyproject = (p) => Boolean(p) && base(p) === "pyproject.toml";
+  const formatOf = (p) => (PARSERS[base(p)] ? base(p) : "requirements.txt");
+  const dirOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
   const byPath = new Map();
   const entries = [];
   for (const e of diffstat || []) {
@@ -455,47 +470,131 @@ export async function dependencyChanges(policy, diffstat, read) {
     entries.push(ent);
     for (const p of [ent.old, ent.new]) if (p) byPath.set(p, ent);
   }
-  const texts = new Map();
-  const textsOf = async (ent) => {
-    if (!texts.has(ent)) texts.set(ent, await Promise.all([ent.old ? read("old", ent.old) : null, ent.new ? read("new", ent.new) : null]));
-    return texts.get(ent);
+  const cache = new Map();
+  const readOnce = (side, path) => {
+    const k = `${side}:${path}`;
+    if (!cache.has(k)) cache.set(k, Promise.resolve(read(side, path)));
+    return cache.get(k);
   };
+  const textsOf = (ent) => Promise.all([ent.old ? readOnce("old", ent.old) : null, ent.new ? readOnce("new", ent.new) : null]);
   const out = [];
-  const done = new Set();
+  const done = new Map(); // entry -> format it was classified as
+  const unreadable = (ent, o, n) => (ent.old && (o === null || o === undefined)) || (ent.new && (n === null || n === undefined));
+
   const classify = async (ent, format) => {
-    if (done.has(ent)) return;
-    done.add(ent);
+    if (done.has(ent)) {
+      if (format && done.get(ent) !== format) {
+        out.push({ package: `${ent.new || ent.old} (listed as ${done.get(ent)}, referenced as ${format})`, kind: "unparsable" });
+      }
+      return;
+    }
     const [o, n] = await textsOf(ent);
-    out.push(...classifyDependencyDiff(o, n, ent.new || ent.old, format));
+    const name = ent.new || ent.old;
+    if (unreadable(ent, o, n)) {
+      done.set(ent, format || formatOf(name));
+      out.push({ package: `${name} (could not be read)`, kind: "unparsable" });
+      return;
+    }
+    if (format) {
+      done.set(ent, format);
+      out.push(...classifyDependencyDiff(o, n, name, format));
+      return;
+    }
+    const of = isDep(ent.old) ? formatOf(ent.old) : null;
+    const nf = isDep(ent.new) ? formatOf(ent.new) : null;
+    done.set(ent, nf || of);
+    if (of && nf && of !== nf) {
+      out.push({ package: `${ent.old} -> ${ent.new} (dependency file format changed)`, kind: "major" });
+      return;
+    }
+    // A side that is not a dependency file declares nothing: renaming into the role adds, out of it removes.
+    out.push(...classifyDependencyDiff(of ? o : null, nf ? n : null, name, nf || of));
   };
 
   for (const ent of entries) if (isDep(ent.new) || isDep(ent.old)) await classify(ent);
 
+  // pyproject.toml files to follow, by path; a path in the diff stands for its whole entry (both sides).
   const pyprojects = new Set();
-  for (const pat of patterns) if (typeof pat === "string" && !/[*?]/.test(pat) && isPyproject(pat)) pyprojects.add(pat);
+  for (const pat of patterns) if (!/[*?]/.test(pat) && isPyproject(pat)) pyprojects.add(pat);
   for (const ent of entries) for (const p of [ent.old, ent.new]) if (isDep(p) && isPyproject(p)) pyprojects.add(p);
+  if (patterns.some((pat) => /[*?]/.test(pat) && pathMatches("pyproject.toml", [pat.replace(/^.*\//, "")]))) {
+    for (const ent of entries) {
+      for (const p of [ent.old, ent.new]) {
+        if (!p) continue;
+        for (let d = dirOf(p); ; d = dirOf(d)) {
+          const cand = d ? `${d}/pyproject.toml` : "pyproject.toml";
+          if (isDep(cand)) pyprojects.add(cand);
+          if (!d) break;
+        }
+      }
+    }
+  }
+  if (pyprojects.size > 50) {
+    out.push({ package: `${pyprojects.size} pyproject.toml files to follow (more than 50)`, kind: "unparsable" });
+    return out;
+  }
+
   const seen = new Set();
+  const combined = new Set();
   for (const path of pyprojects) {
     const ent = byPath.get(path);
     if (ent && seen.has(ent)) continue;
     if (ent) seen.add(ent);
-    let oldText;
-    let newText;
+    const oldPath = ent ? ent.old : path;
+    const newPath = ent ? ent.new : path;
+    let oldText = null;
+    let newText = null;
     if (ent) [oldText, newText] = await textsOf(ent);
-    else oldText = newText = await read("old", path); // not in the diff, so the same on both sides
-    const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    const oldSrc = dynamicDependencySources(oldText);
-    const newSrc = dynamicDependencySources(newText);
-    for (const rel of new Set([...oldSrc.files, ...newSrc.files])) {
-      const target = byPath.get(repoPath(dir, rel));
-      if (target) await classify(target, "requirements.txt");
+    else oldText = newText = await readOnce("old", path); // not in the diff, so the same on both sides (null if absent)
+    // Only a pyproject.toml declares dynamic dependencies; the other side of a rename into or out of the name does not.
+    const oldSrc = isPyproject(oldPath) ? dynamicDependencySources(oldText) : { files: [], unknown: false };
+    const newSrc = isPyproject(newPath) ? dynamicDependencySources(newText) : { files: [], unknown: false };
+    const resolve = (src, p) => src.files.map((rel) => repoPath(dirOf(p), rel));
+    const oldRefs = oldPath ? resolve(oldSrc, oldPath) : [];
+    const newRefs = newPath ? resolve(newSrc, newPath) : [];
+    if (oldRefs.includes(null) || newRefs.includes(null)) {
+      out.push({ package: `${newPath || oldPath} (dynamic dependency file outside the repository)`, kind: "unparsable" });
+      continue;
+    }
+    const same = oldRefs.length === newRefs.length && [...oldRefs].sort().join("\n") === [...newRefs].sort().join("\n");
+    if (same) {
+      for (const r of oldRefs) {
+        const target = byPath.get(r);
+        if (target) await classify(target, "requirements.txt");
+      }
+    } else {
+      // The pyproject points somewhere else now (moved, re-pointed, or dynamic only on one side): compare what the
+      // old side installed with what the new side installs, file contents included even where they did not change.
+      const key = `${oldRefs.join("|")}=>${newRefs.join("|")}`;
+      if (!combined.has(key)) {
+        combined.add(key);
+        const gather = async (side, refs) => {
+          const parts = [];
+          for (const r of refs) {
+            const t = await readOnce(side, r);
+            if (t === null || t === undefined) return null;
+            parts.push(t);
+          }
+          return parts.join("\n");
+        };
+        const o = await gather("old", oldRefs);
+        const n = await gather("new", newRefs);
+        if (o === null || n === null) out.push({ package: `${newPath || oldPath} (dynamic dependency file could not be read)`, kind: "unparsable" });
+        else out.push(...classifyDependencyDiff(o, n, `${newPath || oldPath} dynamic dependencies`, "requirements.txt"));
+        for (const r of new Set([...oldRefs, ...newRefs])) {
+          const target = byPath.get(r);
+          if (target && !done.has(target)) done.set(target, "requirements.txt");
+        }
+      }
     }
     if (oldSrc.unknown || newSrc.unknown) {
-      for (const name of ["setup.py", "setup.cfg"]) {
-        const target = byPath.get(dir ? `${dir}/${name}` : name);
-        if (target && !done.has(target)) {
-          done.add(target);
-          out.push({ package: `${target.new || target.old} (dynamic dependencies of ${path}, source not readable)`, kind: "unparsable" });
+      for (const p of new Set([oldPath, newPath].filter(Boolean).map(dirOf))) {
+        for (const name of ["setup.py", "setup.cfg"]) {
+          const target = byPath.get(p ? `${p}/${name}` : name);
+          if (target && !done.has(target)) {
+            done.set(target, "setup");
+            out.push({ package: `${target.new || target.old} (dynamic dependencies of ${newPath || oldPath}, source not readable)`, kind: "unparsable" });
+          }
         }
       }
     }
@@ -590,7 +689,8 @@ function goModPins(text) {
       const left = args.slice(0, arrow);
       const right = args.slice(arrow + 1);
       const okLeft = left.length === 1 || (left.length === 2 && GO_VERSION.test(left[1]));
-      const okRight = (right.length === 1 && GO_LOCAL_PATH.test(right[0])) || (right.length === 2 && GO_VERSION.test(right[1]));
+      // A local directory takes no version (the go command rejects `=> ../dir v1.2.3`); a module path needs one.
+      const okRight = right.length === 1 ? GO_LOCAL_PATH.test(right[0]) : right.length === 2 && GO_VERSION.test(right[1]) && !GO_LOCAL_PATH.test(right[0]);
       if (arrow < 1 || !okLeft || !okRight) throw new Error(`unreadable replace: ${raw}`);
       map[at(left[0] + (left[1] ? `@${left[1]}` : ""), "replace")] = pin(right[1] || "", `=> ${right[0]}`);
     }
@@ -612,7 +712,8 @@ const VERSION_IN_RANGE = /(?<![A-Za-z0-9.])v?(\d+(?:\.\d+)*)/g;
 function expandRange(r, eco) {
   if (eco === "npm" || eco === "cargo") {
     let s = String(r);
-    if (eco === "cargo") s = s.split(",").map((c) => c.trim().replace(/^(?=\d)/, "^")).join(" ");
+    // Only a bare version is a caret requirement in Cargo; `1.*` keeps its wildcard meaning (all of 1.x).
+    if (eco === "cargo") s = s.split(",").map((c) => c.trim()).map((c) => (/^\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.+-]*)?$/.test(c) ? `^${c}` : c)).join(" ");
     try {
       return new semver.Range(s).range || "*";
     } catch {
@@ -640,6 +741,14 @@ export function bumpKind(oldR, newR, eco = "python") {
   const o = expandRange(oldR, eco);
   const n = expandRange(newR, eco);
   if (o === null || n === null) return "major";
+  // A range no version satisfies (`>=1.2.4 <1.2.4`) breaks the install, whatever its numbers say.
+  if ((eco === "npm" || eco === "cargo") && o !== n) {
+    try {
+      if (semver.minVersion(n) === null) return "major";
+    } catch {
+      return "major";
+    }
+  }
   if (o === n) return eco === "python" || eco === "go" ? "patch" : null;
   const precise = (r, v, at) => eco !== "python" || r.slice(0, at).endsWith("~=") || r.slice(at + v.length).startsWith(".*");
   const shape = (r) => r.replace(VERSION_IN_RANGE, (v, num, at) => (precise(r, v, at) ? `#${num.split(".").length}` : "#"));

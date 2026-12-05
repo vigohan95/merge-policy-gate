@@ -249,6 +249,17 @@ async function servable(workspace, repository, cache = new Map()) {
   return cache.get(name);
 }
 
+/**
+ * The ?jira= answer built only from the records the feed may serve. The index's own timestamp may come from a
+ * repository this feed does not serve, so the time is the newest returned record's, and left out when none are.
+ */
+export function publicJiraView(key, pullRequests) {
+  const body = { key, pullRequests };
+  const times = pullRequests.map((p) => String(p.evaluatedAt || "")).filter(Boolean).sort();
+  if (times.length) body.updatedAt = times[times.length - 1];
+  return body;
+}
+
 const NOT_SERVED = { error: "this feed only answers about the public demo repositories it is configured for" };
 
 export async function verdictFeed(request) {
@@ -260,7 +271,7 @@ export async function verdictFeed(request) {
     const cache = new Map();
     const pullRequests = [];
     for (const pr of all.pullRequests) if (await servable(pr.workspace, pr.repo, cache)) pullRequests.push(pr);
-    return json(200, { ...all, pullRequests });
+    return json(200, publicJiraView(all.key, pullRequests));
   }
   const workspace = first(q.workspace);
   const repository = first(q.repository);
