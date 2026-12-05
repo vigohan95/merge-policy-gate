@@ -81,7 +81,7 @@ Quick checks to try:
 External MCP clients pick a site on the consent screen, and a Bitbucket workspace install cannot be picked, so the
 MCP tools that work from Claude Code, Cursor or any other client are served by the companion Jira app, Merge Gate
 Explainer (`rovo:mcp`, tools `explain-pull-request`, `stored-verdict`, `work-item-pull-requests`, `explain-rule`,
-`policy-template`). They call this gate's verdict feed, so the verdict JSON is the one the merge check stores.
+`policy-template`). They call this gate's verdict feed: `explain-pull-request` evaluates live and returns the result without storing it, `stored-verdict` returns what the merge check stored.
 
 On your own Jira site: install the Explainer from the Devpost installation link (the judges copy), run `connect-gate` with the production feed
 URL from the Devpost page, and turn on *Expose tools to MCP-compatible apps* under Atlassian Administration → Apps →

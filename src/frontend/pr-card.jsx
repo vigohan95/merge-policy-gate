@@ -63,7 +63,7 @@ function App() {
             {rec.facts?.changedFiles} files · {rec.facts?.changedLines} lines · {rec.facts?.approvalsByOthers} approval{rec.facts?.approvalsByOthers === 1 ? "" : "s"} by others
             {rec.facts?.draft ? " · draft" : ""}{rec.facts?.jira?.key ? ` · ${rec.facts.jira.key}` : ""}
           </Text>
-          <Text>policy={rec.policySource} · evaluated {new Date(rec.evaluatedAt).toLocaleString()}{data.state === "fresh" ? " (just now)" : ""}</Text>
+          <Text>policy={rec.policySource} · evaluated {new Date(rec.evaluatedAt).toLocaleString()}{data.state === "fresh" ? " (just now, shown only; the stored verdict is the merge check's)" : ""}</Text>
         </>
       ) : (
         <Text>No verdict stored yet for this pull request. Push a commit, or evaluate it now.</Text>

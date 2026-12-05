@@ -86,12 +86,12 @@ modules:
           title: Workspace
           type: string
           required: true
-          description: The Bitbucket workspace slug or UUID
+          description: The Bitbucket workspace slug (as in the URL)
         repository:
           title: Repository
           type: string
           required: true
-          description: The repository slug or UUID
+          description: The repository slug (as in the URL)
         pullRequestId:
           title: Pull request number
           type: integer

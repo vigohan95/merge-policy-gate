@@ -1,5 +1,5 @@
 // Resolver behind the UI Kit surfaces (pull-request card, repository settings page).
-// Everything here reuses the same evaluator and the same stored verdicts as the merge check and the agent.
+// Everything here reuses the same evaluator and reads the verdicts the merge check stored.
 import { makeResolver } from "@forge/resolver";
 import api, { route } from "@forge/api";
 import { kvs } from "@forge/kvs";
@@ -75,7 +75,8 @@ const definitions = {
   const repo = await resolveRepo(repoUuid, payload.workspace, payload.repo);
   if (!repo) return { state: "unknown-repo" };
   try {
-    const { record } = await evaluatePR(encodeURIComponent(repo.workspace), encodeURIComponent(repo.repo), prId);
+    // Shown, not stored: the pull-request card's stored verdict is the merge check's own.
+    const { record } = await evaluatePR(encodeURIComponent(repo.workspace), encodeURIComponent(repo.repo), prId, { live: true });
     return { state: "fresh", repo, record: shape(record) };
   } catch (e) {
     return { state: "error", repo, error: String(e.message || e) };
