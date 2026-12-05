@@ -2,7 +2,7 @@
 //   1. bitbucket:mergeCheck  -> run()            blocks or passes a pull request
 //   2. Rovo agent actions    -> evaluatePullRequest(), explainRule(), policyTemplate(), lastVerdict()
 //   3. rovo:mcp              -> the same actions exposed as tools to other agents
-import { kvs } from "@forge/kvs";
+import { kvs, Filter, FilterConditions } from "@forge/kvs";
 import { parsePolicy, evaluate, verdictMessage, dependencyChanges, findJiraKey, RULES, DEFAULT_POLICY } from "./policy.js";
 import { getPullRequest, getDiffstat, getFileAt, getRepository, summarize } from "./bitbucket.js";
 
@@ -12,6 +12,9 @@ const POLICY_PATH = "MERGE-POLICY.md";
 export async function evaluatePR(workspace, repo, prId, opts = {}) {
   const startedAt = new Date().toISOString();
   const pr = await getPullRequest(workspace, repo, prId);
+  // When this check saw the pull request. Two checks of one snapshot (same updated_on, say an approval that did not
+  // move it) are ordered by this, not by which started first: the one that read later saw the newer state.
+  const readAt = new Date().toISOString();
   const diffstat = await getDiffstat(workspace, repo, prId);
   const facts = summarize(pr, diffstat);
   // Verdicts are keyed by the repository's slug path (workspace/repo), which is stable whether the caller
@@ -56,15 +59,15 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
     // before the title moved it from ABC-1 to ABC-2) cannot overwrite a newer one when it finishes last.
     prUpdatedOn: pr.updated_on || null,
     startedAt,
+    readAt,
   };
   // Only the merge check (run) stores a verdict. Every other caller (agent actions, MCP tools, the feed with
   // live=1, the Re-evaluate and Dry-run buttons) gets the fresh result back and no verdict is written (the card may still cache the repo uuid map), so the
   // GET-declared actions stay reads and stored-verdict keeps meaning "what the merge check decided".
   if (opts.live) return { decision, facts, policySource: source, message, record };
-  const vkey = verdictKey(fullName, prId);
-  const kept = await storeNewest((v) => kvs.set(vkey, v, { keyPolicy: "OVERRIDE", returnValue: "PREVIOUS" }).then((r) => r?.value), record).catch((e) => {
+  const kept = await storeNewest(verdictStore(verdictKey(fullName, prId)), record).catch((e) => {
     console.error("verdict store failed", e);
-    return true;
+    return false;
   });
   if (!kept) return { decision, facts, policySource: source, message, record, stale: true };
   // Remember uuid -> slugs so the pull-request card (which only sees the repository UUID) can find this repo.
@@ -103,7 +106,7 @@ export async function pullRequestsForJira(key) {
   const entries = Object.values(idx.pullRequests || {}).sort((a, b) => String(b.evaluatedAt).localeCompare(String(a.evaluatedAt)));
   const pullRequests = [];
   for (const e of entries) {
-    const rec = await kvs.get(verdictKey(`${e.workspace}/${e.repo}`, e.prId)).catch(() => null);
+    const rec = await readVerdict(verdictKey(`${e.workspace}/${e.repo}`, e.prId)).catch(() => null);
     // The index only grows, so a pull request re-linked to another work item still has an entry here; the current
     // record decides whether it belongs to this key.
     if (!belongsTo(rec, idx.key)) continue;
@@ -113,11 +116,38 @@ export async function pullRequestsForJira(key) {
 }
 
 // Forge KVS keys allow letters, digits, ':', '.', '_', '-', '#' and spaces (no '/'), so the slug path is joined with ':'.
-function verdictKey(fullName, prId) {
+export function verdictKey(fullName, prId) {
   return `verdict:${String(fullName).toLowerCase().replace("/", ":")}:${Number(prId)}`;
 }
 function slugKey(workspace, repository, prId) {
   return verdictKey(`${decodeURIComponent(String(workspace || ""))}/${decodeURIComponent(String(repository || ""))}`, prId);
+}
+
+// Verdicts live in the custom entity "verdict" ({ rev, order, record }) so a write can be conditional on the
+// revision that was read: a check that read, stalled and lost the race fails its write instead of landing over a
+// newer verdict, even for a moment. Records written before this (plain KVS) are still read.
+const VERDICT_ENTITY = "verdict";
+
+/** The stored verdict record under this key, or null. */
+export async function readVerdict(key) {
+  const row = await kvs.entity(VERDICT_ENTITY).get(key);
+  if (row) return row.record ?? null;
+  return (await kvs.get(key)) ?? null;
+}
+
+function verdictStore(key) {
+  const entity = kvs.entity(VERDICT_ENTITY);
+  return {
+    async get() {
+      const row = await entity.get(key);
+      if (row) return row;
+      const legacy = await kvs.get(key);
+      return legacy ? { record: legacy } : undefined; // no rev: the first write creates the entity
+    },
+    create: (row) => entity.set(key, row, { keyPolicy: "FAIL_IF_EXISTS" }),
+    replace: (row, rev) =>
+      kvs.transact().set(key, row, { entityName: VERDICT_ENTITY, conditions: new Filter().and("rev", FilterConditions.equalTo(rev)) }).execute(),
+  };
 }
 
 // ---- 1. merge check ------------------------------------------------------------------------
@@ -170,7 +200,7 @@ export async function evaluatePullRequest(payload) {
 /** Action: the last stored verdict (what the merge check decided most recently). */
 export async function lastVerdict(payload) {
   const { workspace, repository, pullRequestId } = payload;
-  const rec = await kvs.get(slugKey(workspace, repository, pullRequestId));
+  const rec = await readVerdict(slugKey(workspace, repository, pullRequestId));
   if (!rec) return `No stored verdict for ${workspace}/${repository}#${pullRequestId}. Ask me to evaluate it now.`;
   return rec;
 }
@@ -262,30 +292,44 @@ async function servable(workspace, repository, cache = new Map()) {
   return cache.get(name);
 }
 
-/**
- * True when the stored record is about a newer snapshot of the pull request than `rec` (or the same snapshot,
- * checked later), so `rec` must not replace it. Records written before these fields existed never win.
- */
-export function supersedes(stored, rec) {
-  if (!stored || !stored.prUpdatedOn || !rec.prUpdatedOn) return false;
-  if (stored.prUpdatedOn !== rec.prUpdatedOn) return stored.prUpdatedOn > rec.prUpdatedOn;
-  return String(stored.startedAt || "") > String(rec.startedAt || "");
+/** Sort key of a verdict: the pull request snapshot, then when the check read it. */
+export function verdictOrder(rec) {
+  return `${rec?.prUpdatedOn || ""}|${rec?.readAt || rec?.startedAt || ""}`;
 }
 
 /**
- * Store `record` unless a newer verdict is (or lands) there. Each step is one atomic swap (write, get the previous
- * value back); whenever the value taken out is newer than the one put in, it is put back. However the checks of
- * one pull request interleave, the newest one written is the last one standing (a read-then-write could not
- * promise that: an old check could read, stall, and overwrite). Returns false when `record` was not kept.
+ * True when the stored record is about a newer snapshot of the pull request than `rec` (or the same snapshot,
+ * read later), so `rec` must not replace it. Records written before these fields existed never win.
  */
-export async function storeNewest(swap, record) {
-  let cur = record;
-  for (let i = 0; i < 16; i++) {
-    const prev = await swap(cur);
-    if (!prev || !supersedes(prev, cur)) return cur === record;
-    cur = prev;
+export function supersedes(stored, rec) {
+  if (!stored || !stored.prUpdatedOn || !rec.prUpdatedOn) return false;
+  return verdictOrder(stored) > verdictOrder(rec);
+}
+
+/**
+ * Store `record` unless a newer verdict is there. `store` reads { rev, record }, creates the row only if it is
+ * absent, and replaces it only if its revision is still the one read; when either fails (someone else wrote, or
+ * a 429) it reads again and decides again. Nothing older than what is stored is ever written. Returns false when
+ * `record` was not kept; throws when the store keeps failing.
+ */
+export async function storeNewest(store, record) {
+  let lastError;
+  for (let i = 0; i < 6; i++) {
+    const cur = await store.get();
+    if (cur && supersedes(cur.record, record)) return false;
+    const row = { rev: (cur?.rev || 0) + 1, order: verdictOrder(record), record };
+    try {
+      if (cur?.rev) await store.replace(row, cur.rev);
+      else await store.create(row);
+      return true;
+    } catch (e) {
+      lastError = e;
+      if (e?.status === 429 || /429|TOO_MANY_REQUESTS|RATE_LIMIT/.test(String(e?.code || e?.message))) {
+        await new Promise((r) => setTimeout(r, 50 * 2 ** i));
+      }
+    }
   }
-  return false;
+  throw lastError;
 }
 
 /** True when a stored verdict record is currently linked to this Jira key. */
@@ -330,7 +374,7 @@ export async function verdictFeed(request) {
       const { record } = await evaluatePR(encodeURIComponent(workspace), encodeURIComponent(repository), prId, { jiraStatus: first(q.jiraStatus), live: true });
       return json(200, record);
     }
-    const rec = await kvs.get(slugKey(workspace, repository, prId));
+    const rec = await readVerdict(slugKey(workspace, repository, prId));
     return rec ? json(200, rec) : json(404, { error: "no stored verdict; call with live=1 to evaluate now" });
   } catch (e) {
     return json(502, { error: String(e.message || e) });

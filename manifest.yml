@@ -145,6 +145,16 @@ resources:
   - key: agent-resources
     path: resources
 app:
+  storage:
+    entities:
+      - name: verdict
+        attributes:
+          rev:
+            type: integer
+          order:
+            type: string
+          record:
+            type: any
   rovo:
     tag: mpgate
     description: Holds Bitbucket pull requests that break the merge policy and explains each rule

@@ -452,7 +452,8 @@ export function repoPath(dir, rel) {
  *    When both sides point at the same files, each changed one is classified as requirements; when they point at
  *    different files, everything the old side pointed at is compared with everything the new side points at.
  *    When the dynamic source is unknown, a changed setup.py or setup.cfg next to it needs a human.
- * Each changed file is classified once, however many pyproject.toml files point at it; a file that is both listed
+ * Each comparison runs once (one changed file at one path, or one project's old files against its new ones), however
+ * many pyproject.toml files share it; a file that is both listed
  * in another format and referenced as a requirements file is reported as ambiguous and needs a human.
  */
 export async function dependencyChanges(policy, diffstat, read) {
@@ -609,9 +610,13 @@ export async function dependencyChanges(policy, diffstat, read) {
         const n = await gather("new", newRefs);
         if (o === null || n === null) out.push({ package: `${newPath || oldPath} (dynamic dependency file could not be read)`, kind: "unparsable" });
         else out.push(...classifyDependencyDiff(o, n, `${newPath || oldPath} dynamic dependencies`, "requirements.txt"));
+        // This compared one project's old files with its new ones; another pyproject.toml that reads one of the same
+        // files at the same path on both sides still needs its own comparison, so nothing is marked done here.
         for (const r of new Set([...oldRefs, ...newRefs])) {
           const target = byPath.get(r);
-          if (target && !done.has(target)) done.set(target, "requirements.txt");
+          if (target && done.has(target) && done.get(target) !== "requirements.txt") {
+            out.push({ package: `${r} (listed as ${done.get(target)}, referenced as requirements.txt)`, kind: "unparsable" });
+          }
         }
       }
     }

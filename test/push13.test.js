@@ -117,28 +117,27 @@ test("probe budget: 80 directories are read ten at a time, 81 are sent to a huma
 });
 
 test("push14: old check reads, stalls, then writes after two newer ones: the newest verdict stays", async () => {
-  // A store whose swap is atomic, like kvs.set(..., { keyPolicy: "OVERRIDE", returnValue: "PREVIOUS" }).
-  let value;
-  const swap = async (v) => {
-    const prev = value;
-    value = v;
-    await new Promise((r) => setTimeout(r, 0));
-    return prev;
+  // A store with a conditional write, like a Forge custom entity set in a transaction with a rev condition.
+  let row;
+  const store = {
+    get: async () => row && { ...row },
+    create: async (r) => { await new Promise((t) => setTimeout(t, 0)); if (row) throw new Error("exists"); row = r; },
+    replace: async (r, rev) => { await new Promise((t) => setTimeout(t, 0)); if (!row || row.rev !== rev) throw new Error("condition"); row = r; },
   };
   const rec = (key, upd) => ({ prUpdatedOn: upd, startedAt: upd, facts: { jira: key ? { key } : null } });
   const A = rec("ABC-1", "2026-12-05T10:00:00Z");
   const B = rec("ABC-2", "2026-12-05T10:00:05Z");
   const C = rec(null, "2026-12-05T10:00:09Z");
-  assert.equal(await storeNewest(swap, B), true);
-  assert.equal(await storeNewest(swap, C), true);
-  assert.equal(await storeNewest(swap, A), false); // A was "stalled" until now
-  assert.equal(value, C);
-  for (const k of ["ABC-1", "ABC-2"]) assert.equal(belongsTo(value, k), false);
+  assert.equal(await storeNewest(store, B), true);
+  assert.equal(await storeNewest(store, C), true);
+  assert.equal(await storeNewest(store, A), false); // A was "stalled" until now
+  assert.equal(row.record, C);
+  for (const k of ["ABC-1", "ABC-2"]) assert.equal(belongsTo(row.record, k), false);
   // All three at once, in every start order: C is what is left.
   for (const order of [[A, B, C], [C, B, A], [B, A, C], [A, C, B]]) {
-    value = undefined;
-    await Promise.all(order.map((r) => storeNewest(swap, r)));
-    assert.equal(value, C, JSON.stringify(order.map((r) => r.facts.jira?.key ?? null)));
+    row = undefined;
+    await Promise.all(order.map((r) => storeNewest(store, r)));
+    assert.equal(row.record, C, JSON.stringify(order.map((r) => r.facts.jira?.key ?? null)));
   }
 });
 

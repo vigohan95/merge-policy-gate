@@ -3,15 +3,12 @@
 import { makeResolver } from "@forge/resolver";
 import api, { route } from "@forge/api";
 import { kvs } from "@forge/kvs";
-import { evaluatePR, policyTemplateText } from "./index.js";
+import { evaluatePR, policyTemplateText, readVerdict, verdictKey } from "./index.js";
 import { RULES, parsePolicy } from "./policy.js";
 
 
 function repoKey(uuid) {
   return `repo:${String(uuid).replace(/[{}]/g, "")}`;
-}
-function verdictKey(fullName, prId) {
-  return `verdict:${String(fullName).toLowerCase().replace("/", ":")}:${Number(prId)}`;
 }
 
 /** Map a repository UUID (all the card context gives us) to workspace/repo slugs. */
@@ -66,7 +63,7 @@ const definitions = {
   const { repoUuid, prId } = payload;
   const repo = await resolveRepo(repoUuid, payload.workspace, payload.repo);
   if (!repo) return { state: "unknown-repo" };
-  const rec = await kvs.get(verdictKey(repo.fullName, prId)).catch(() => null);
+  const rec = await readVerdict(verdictKey(repo.fullName, prId)).catch(() => null);
   return { state: rec ? "stored" : "none", repo, record: shape(rec) };
   },
 
