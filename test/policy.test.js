@@ -253,8 +253,11 @@ replace golang.org/x/net => golang.org/x/net v0.20.0
     { package: "golang.org/x/net (replace)", kind: "remove" },
   ]);
 
-  // a new unpinned line in requirements.txt is an added package; options and comments are not
-  assert.deepEqual(classifyDependencyDiff("httpx==0.27.0\n", "httpx==0.27.0\nrich\n-r dev.txt\n# numpy\n"), [{ package: "rich", kind: "add" }]);
+  // a new unpinned line in requirements.txt is an added package; a new -r include changes where packages come from; comments do not count
+  assert.deepEqual(classifyDependencyDiff("httpx==0.27.0\n", "httpx==0.27.0\nrich\n-r dev.txt\n# numpy\n"), [
+    { package: "(option) -r dev.txt", kind: "add" },
+    { package: "rich", kind: "add" },
+  ]);
 });
 
 test("an unparsable dependency file needs a human", () => {
@@ -269,7 +272,7 @@ const held = (changes, policy = DEFAULT_POLICY) => evaluate(policy, { ...base, d
 test("python: entries under different markers are compared separately", () => {
   const py = (v) => `httpx>=0.27,<1 ; python_version < "3.10"\nhttpx>=${v} ; python_version >= "3.10"\n`;
   const c = classifyDependencyDiff(py("0.27"), py("1.0"));
-  assert.deepEqual(c, [{ package: 'httpx; python_version >= "3.10"', kind: "major" }]);
+  assert.deepEqual(c, [{ package: 'httpx; python_version>="3.10"', kind: "major" }]);
   assert.equal(held(c), true);
 });
 

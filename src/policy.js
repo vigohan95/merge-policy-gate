@@ -11,6 +11,7 @@
 // The YAML subset we parse is deliberately small (scalars, lists, one level of nesting), so the
 // app ships without a YAML dependency and a policy file can never pull in arbitrary code.
 import { parse as parseToml } from "smol-toml";
+import semver from "semver";
 
 export const DEFAULT_POLICY = Object.freeze({
   version: 1,
@@ -195,8 +196,8 @@ function globToRegex(glob) {
 // reported with kind "unparsable", which always needs a human whatever the policy lists.
 
 /** Return [{ package, kind }] with kind in patch | minor | major | add | remove | unparsable. */
-export function classifyDependencyDiff(oldText, newText, fileName = "requirements.txt") {
-  const base = String(fileName).split("/").pop();
+export function classifyDependencyDiff(oldText, newText, fileName = "requirements.txt", format = String(fileName).split("/").pop()) {
+  const base = PARSERS[format] ? format : "requirements.txt";
   let oldMap, newMap;
   try {
     oldMap = pins(oldText, base);
@@ -204,6 +205,7 @@ export function classifyDependencyDiff(oldText, newText, fileName = "requirement
   } catch {
     return oldText === newText ? [] : [{ package: `${fileName} (could not be parsed)`, kind: "unparsable" }];
   }
+  const eco = ECOSYSTEM[base] || "python";
   const names = new Set([...Object.keys(oldMap), ...Object.keys(newMap)]);
   const out = [];
   for (const name of [...names].sort()) {
@@ -212,13 +214,19 @@ export function classifyDependencyDiff(oldText, newText, fileName = "requirement
     if (!o) out.push({ package: name, kind: "add" });
     else if (!n) out.push({ package: name, kind: "remove" });
     else if (o.source !== n.source) out.push({ package: name, kind: "major" });
-    else if (o.range !== n.range) out.push({ package: name, kind: bumpKind(o.range, n.range) });
+    else if (o.range !== n.range) {
+      const kind = bumpKind(o.range, n.range, eco);
+      if (kind) out.push({ package: name, kind });
+    }
   }
   return out;
 }
 
+const ECOSYSTEM = { "package.json": "npm", "Cargo.toml": "cargo", "go.mod": "go" };
+
 const PARSERS = {
   "package.json": packageJsonPins,
+  "requirements.txt": requirementsPins,
   "pyproject.toml": (t) => tomlPins(t, pyprojectFrom),
   "Cargo.toml": (t) => tomlPins(t, cargoFrom),
   "go.mod": goModPins,
@@ -229,42 +237,57 @@ function pins(text, base) {
   return (PARSERS[base] || requirementsPins)(text);
 }
 
+// The same package declared twice under the same key (`httpx>=1` and `httpx<2` on two lines) is one dependency
+// with both constraints; the second line must not replace the first.
+function addPin(map, key, p) {
+  const prev = map[key];
+  map[key] = prev ? { range: [prev.range, p.range].filter(Boolean).join(","), source: `${prev.source}|${p.source}` } : p;
+}
+
 const at = (name, where) => (where ? `${name} (${where})` : name);
 const pin = (range = "", source = "") => ({ range: String(range).replace(/\s+/g, ""), source });
 // Stable text for a table's non-version fields, so key order in the file does not count as a change.
 const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(",")}]` : v && typeof v === "object" ? `{${Object.keys(v).sort().map((k) => `${k}=${canon(v[k])}`).join(",")}}` : JSON.stringify(v));
 
-/** requirements*.txt: one PEP 508 requirement per line; options (-r, -e, --hash) and comments are skipped. */
+/**
+ * requirements*.txt: one PEP 508 requirement per logical line (a trailing backslash continues it). `--hash` values
+ * are dropped (they change with every release). Every other option line (-r, -c, -e, --index-url, ...) changes
+ * where packages come from, so it is kept as an entry keyed by itself: adding, dropping or editing one needs review.
+ */
 function requirementsPins(text) {
   const map = {};
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/(^|\s)#.*$/, "").trim();
-    if (!line || line.startsWith("-")) continue;
+  for (const raw of String(text).replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
+    const line = raw.replace(/(^|\s)#.*$/, "").replace(/(^|\s)--hash[=\s]+\S+/g, " ").trim().replace(/\s+/g, " ");
+    if (!line) continue;
+    if (line.startsWith("-")) { addPin(map, `(option) ${line}`, pin("", "option")); continue; }
     // A URL or a local path without a name is keyed by itself, so adding, dropping or repointing one is seen.
-    if (/^[a-z+]+:\/\//i.test(line) || /^\.{0,2}\//.test(line)) { map[line] = pin("", "direct"); continue; }
+    if (/^[a-z+]+:\/\//i.test(line) || /^\.{0,2}\//.test(line)) { addPin(map, line, pin("", "direct")); continue; }
     const p = pep508(line);
     if (!p) throw new Error(`unreadable requirement: ${line}`);
-    map[p.key] = p.pin;
+    addPin(map, p.key, p.pin);
   }
   return map;
 }
 
-/** npm: `npm:real-name@range` aliases, git/URL/file/link specs and `workspace:` are sources; the rest is a range. */
+/**
+ * npm: `npm:real-name@range` aliases, git/URL/file/link specs and `workspace:<path>` are sources; the rest is a
+ * range, kept with its spaces because `1.2.3 - 2.3.4` (a range) and `1.2.3-2.3.4` (one pre-release) differ.
+ */
 function npmPin(v) {
-  const s = String(v).trim();
+  const s = String(v).trim().replace(/\s+/g, " ");
   const alias = /^npm:((?:@[^/@\s]+\/)?[^@\s]+)(?:@(.*))?$/.exec(s);
-  if (alias) return pin(alias[2] || "", `npm:${alias[1]}`);
+  if (alias) return { range: alias[2] || "", source: `npm:${alias[1]}` };
   const ws = /^workspace:(.*)$/.exec(s);
-  if (ws) return pin(ws[1], "workspace:");
+  if (ws) return ["*", "^", "~"].includes(ws[1]) || semver.validRange(ws[1]) ? { range: ws[1], source: "workspace:" } : pin("", s);
   if (/^(?:[a-z+]+:|\.{0,2}\/|~\/)/i.test(s) || /^[^@\s/]+\/[^\s]+$/.test(s)) return pin("", s); // git, URL, file:, link:, paths, user/repo
-  return pin(s);
+  return { range: s, source: "" };
 }
 
 function packageJsonPins(text) {
   const j = JSON.parse(text);
   const map = {};
   for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
-    for (const [k, v] of Object.entries(j[section] || {})) map[at(k.toLowerCase(), section === "dependencies" ? "" : section)] = npmPin(v);
+    for (const [k, v] of Object.entries(j[section] || {})) addPin(map, at(k.toLowerCase(), section === "dependencies" ? "" : section), npmPin(v));
   }
   return map;
 }
@@ -282,7 +305,7 @@ function pep508(spec) {
   let marker = "";
   const semi = rest.indexOf(";");
   if (semi >= 0) {
-    marker = rest.slice(semi + 1).trim().replace(/'/g, '"').replace(/\s+/g, " ");
+    marker = rest.slice(semi + 1).trim().replace(/'/g, '"').replace(/\s*(===|==|!=|<=|>=|~=|<|>)\s*/g, "$1").replace(/\s+/g, " ");
     rest = rest.slice(0, semi);
   }
   rest = rest.trim();
@@ -301,7 +324,7 @@ function pep508(spec) {
 
 function tomlPins(text, collect) {
   const map = {};
-  collect(parseToml(text), (key, where, p) => { map[at(key, where)] = p; });
+  collect(parseToml(text), (key, where, p) => addPin(map, at(key, where), p));
   return map;
 }
 
@@ -361,18 +384,123 @@ function pyprojectFrom(doc, put) {
   }
 }
 
+/**
+ * Where a pyproject.toml's dynamic dependencies come from: `files` (setuptools `file = [...]`, relative to the
+ * pyproject.toml) and `unknown` when some dynamic dependency field names no file (a build backend plugin, setup.py).
+ */
+export function dynamicDependencySources(pyprojectText) {
+  try {
+    const doc = parseToml(String(pyprojectText || ""));
+    const dyn = (Array.isArray(doc.project?.dynamic) ? doc.project.dynamic : []).filter((f) => f === "dependencies" || f === "optional-dependencies");
+    const st = doc.tool?.setuptools?.dynamic || {};
+    const files = [];
+    let unknown = false;
+    const add = (e) => {
+      const list = [].concat(e?.file || []).filter((f) => typeof f === "string");
+      if (!list.length) unknown = true;
+      files.push(...list);
+    };
+    if (dyn.includes("dependencies")) add(st.dependencies);
+    if (dyn.includes("optional-dependencies")) {
+      const opt = isTable(st["optional-dependencies"]) ? Object.values(st["optional-dependencies"]) : [];
+      if (!opt.length) unknown = true;
+      opt.forEach(add);
+    }
+    return { files: [...new Set(files)], unknown };
+  } catch {
+    return { files: [], unknown: false };
+  }
+}
+
 /** Files that hold dynamic dependencies (setuptools `file = [...]`), relative to the pyproject.toml. */
 export function dynamicDependencyFiles(pyprojectText) {
-  try {
-    const st = parseToml(String(pyprojectText || "")).tool?.setuptools?.dynamic || {};
-    const files = [];
-    const add = (e) => files.push(...[].concat(e?.file || []).filter((f) => typeof f === "string"));
-    add(st.dependencies);
-    for (const e of Object.values(isTable(st["optional-dependencies"]) ? st["optional-dependencies"] : {})) add(e);
-    return [...new Set(files)];
-  } catch {
-    return [];
+  return dynamicDependencySources(pyprojectText).files;
+}
+
+/** Join a path relative to `dir` into a repository path ("app/./deps/x.txt" -> "app/deps/x.txt"); null if it leaves the repository. */
+export function repoPath(dir, rel) {
+  const parts = [];
+  for (const seg of `${dir}/${rel}`.replace(/\\/g, "/").split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else {
+      parts.push(seg);
+    }
   }
+  return parts.join("/");
+}
+
+/**
+ * Every §2.2 change of one pull request. `diffstat` is Bitbucket's list ({ old: {path}, new: {path} }), `read(side,
+ * path)` returns a file's text on the destination ("old") or source ("new") commit, or null.
+ *
+ * 1. Files the policy lists as dependency files are compared old path against new path, so a rename is one change.
+ * 2. Every pyproject.toml the policy lists, or that the pull request touches, is read even when it did not change:
+ *    the files its setuptools `dynamic` dependencies point at (from either side) are dependency files too, read as
+ *    requirements, matched against the diff by their old or new path. A pull request that edits only such a file is
+ *    therefore seen. When the dynamic source is unknown, a changed setup.py or setup.cfg next to it needs a human.
+ * Each changed file is classified once, however many pyproject.toml files point at it.
+ */
+export async function dependencyChanges(policy, diffstat, read) {
+  const patterns = policy.dependency_files || [];
+  const isDep = (p) => Boolean(p) && pathMatches(p, patterns);
+  const isPyproject = (p) => Boolean(p) && p.split("/").pop() === "pyproject.toml";
+  const byPath = new Map();
+  const entries = [];
+  for (const e of diffstat || []) {
+    const ent = { old: e.old?.path || null, new: e.new?.path || null };
+    if (!ent.old && !ent.new) continue;
+    entries.push(ent);
+    for (const p of [ent.old, ent.new]) if (p) byPath.set(p, ent);
+  }
+  const texts = new Map();
+  const textsOf = async (ent) => {
+    if (!texts.has(ent)) texts.set(ent, await Promise.all([ent.old ? read("old", ent.old) : null, ent.new ? read("new", ent.new) : null]));
+    return texts.get(ent);
+  };
+  const out = [];
+  const done = new Set();
+  const classify = async (ent, format) => {
+    if (done.has(ent)) return;
+    done.add(ent);
+    const [o, n] = await textsOf(ent);
+    out.push(...classifyDependencyDiff(o, n, ent.new || ent.old, format));
+  };
+
+  for (const ent of entries) if (isDep(ent.new) || isDep(ent.old)) await classify(ent);
+
+  const pyprojects = new Set();
+  for (const pat of patterns) if (typeof pat === "string" && !/[*?]/.test(pat) && isPyproject(pat)) pyprojects.add(pat);
+  for (const ent of entries) for (const p of [ent.old, ent.new]) if (isDep(p) && isPyproject(p)) pyprojects.add(p);
+  const seen = new Set();
+  for (const path of pyprojects) {
+    const ent = byPath.get(path);
+    if (ent && seen.has(ent)) continue;
+    if (ent) seen.add(ent);
+    let oldText;
+    let newText;
+    if (ent) [oldText, newText] = await textsOf(ent);
+    else oldText = newText = await read("old", path); // not in the diff, so the same on both sides
+    const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    const oldSrc = dynamicDependencySources(oldText);
+    const newSrc = dynamicDependencySources(newText);
+    for (const rel of new Set([...oldSrc.files, ...newSrc.files])) {
+      const target = byPath.get(repoPath(dir, rel));
+      if (target) await classify(target, "requirements.txt");
+    }
+    if (oldSrc.unknown || newSrc.unknown) {
+      for (const name of ["setup.py", "setup.cfg"]) {
+        const target = byPath.get(dir ? `${dir}/${name}` : name);
+        if (target && !done.has(target)) {
+          done.add(target);
+          out.push({ package: `${target.new || target.old} (dynamic dependencies of ${path}, source not readable)`, kind: "unparsable" });
+        }
+      }
+    }
+  }
+  return out;
 }
 
 function hashText(s) {
@@ -399,16 +527,33 @@ function cargoFrom(doc, put) {
   }
 }
 
-/** Split a go.mod line into tokens; "quoted" and `raw` strings are unquoted. */
+/**
+ * Split a go.mod line into tokens the way the go command reads it: "quoted" and `raw` strings are unquoted, `//`
+ * starts a comment only outside them, and a character that cannot start a token (an unpaired quote) makes the
+ * line unreadable instead of being skipped.
+ */
 function goTokens(line) {
   const out = [];
-  const re = /"((?:[^"\\]|\\.)*)"|`([^`]*)`|(=>)|([^\s"`]+)/g;
-  let m;
-  while ((m = re.exec(line))) out.push(m[1] !== undefined ? JSON.parse(`"${m[1]}"`) : m[2] !== undefined ? m[2] : m[3] || m[4]);
+  let i = 0;
+  while (i < line.length) {
+    const rest = line.slice(i);
+    const ws = /^\s+/.exec(rest);
+    if (ws) { i += ws[0].length; continue; }
+    if (rest.startsWith("//")) break;
+    let m;
+    if ((m = /^"((?:[^"\\]|\\.)*)"/.exec(rest))) out.push(JSON.parse(m[0]));
+    else if ((m = /^`([^`]*)`/.exec(rest))) out.push(m[1]);
+    else if ((m = /^=>/.exec(rest))) out.push("=>");
+    else if ((m = /^(?:(?!\/\/|=>)[^\s"`])+/.exec(rest))) out.push(m[0]);
+    else throw new Error(`unreadable go.mod line: ${line}`);
+    i += m[0].length;
+  }
   return out;
 }
 
 const GO_VERSION = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?$/;
+// A replace target without a version must be a directory on disk.
+const GO_LOCAL_PATH = /^(?:\.\.?(?:[\\/]|$)|\/|[A-Za-z]:[\\/])/;
 
 /**
  * go.mod: `require`, `replace` and `exclude` directives, single-line and in blocks. A /v2 path change shows as
@@ -420,34 +565,33 @@ function goModPins(text) {
   const map = {};
   let block = null;
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/\/\/.*$/, "").trim();
-    if (!line) continue;
+    const toks = goTokens(raw);
+    if (!toks.length) continue;
     let verb;
     let args;
     if (block) {
-      if (line === ")") { block = null; continue; }
+      if (toks.length === 1 && toks[0] === ")") { block = null; continue; }
       verb = block;
-      args = goTokens(line);
+      args = toks;
     } else {
-      const toks = goTokens(line);
       verb = toks[0];
       if (toks.length === 2 && toks[1] === "(") { block = verb; continue; }
-      if (toks[1] === "(") throw new Error(`unreadable go.mod line: ${line}`);
+      if (toks[1] === "(") throw new Error(`unreadable go.mod line: ${raw}`);
       args = toks.slice(1);
     }
     if (verb === "require") {
-      if (args.length !== 2 || !GO_VERSION.test(args[1])) throw new Error(`unreadable require: ${line}`);
+      if (args.length !== 2 || !GO_VERSION.test(args[1])) throw new Error(`unreadable require: ${raw}`);
       map[args[0]] = pin(args[1]);
     } else if (verb === "exclude") {
-      if (args.length !== 2 || !GO_VERSION.test(args[1])) throw new Error(`unreadable exclude: ${line}`);
+      if (args.length !== 2 || !GO_VERSION.test(args[1])) throw new Error(`unreadable exclude: ${raw}`);
       map[`${args[0]}@${args[1]} (exclude)`] = pin("", "excluded");
     } else if (verb === "replace") {
       const arrow = args.indexOf("=>");
       const left = args.slice(0, arrow);
       const right = args.slice(arrow + 1);
       const okLeft = left.length === 1 || (left.length === 2 && GO_VERSION.test(left[1]));
-      const okRight = right.length === 1 || (right.length === 2 && GO_VERSION.test(right[1]));
-      if (arrow < 1 || !okLeft || !okRight) throw new Error(`unreadable replace: ${line}`);
+      const okRight = (right.length === 1 && GO_LOCAL_PATH.test(right[0])) || (right.length === 2 && GO_VERSION.test(right[1]));
+      if (arrow < 1 || !okLeft || !okRight) throw new Error(`unreadable replace: ${raw}`);
       map[at(left[0] + (left[1] ? `@${left[1]}` : ""), "replace")] = pin(right[1] || "", `=> ${right[0]}`);
     }
   }
@@ -459,21 +603,64 @@ function goModPins(text) {
 const VERSION_IN_RANGE = /(?<![A-Za-z0-9.])v?(\d+(?:\.\d+)*)/g;
 
 /**
- * Grade a change of constraint. When the constraint keeps its shape (same operators, same number of versions,
- * same pre-release text) each version is compared with its counterpart and the largest step wins, so moving only
- * the upper bound from <1 to <2 is major. Any other change of shape (`>=0.27,<1` to `>=1.0`, `*` to `^1`) is major.
+ * Turn a constraint into the comparators it stands for, so equivalent spellings compare equal and an implied bound
+ * is visible. npm ranges go through npm's own semver (`^0.2.3` is `>=0.2.3 <0.3.0-0`, `1.2.3 - 2.3.4` is a range,
+ * `1.2.3-2.3.4` one pre-release). Cargo requirements are npm-like once a bare version is read as `^`. Python keeps
+ * its text, but a `~=` version and a `==X.*` prefix carry their precision (`~=1.2` allows 1.9, `~=1.2.0` does not).
+ * Returns null when the constraint cannot be read.
  */
-export function bumpKind(oldR, newR) {
-  const shape = (r) => String(r).replace(VERSION_IN_RANGE, "#");
-  if (shape(oldR) !== shape(newR)) return "major";
-  const vers = (r) => [...String(r).matchAll(VERSION_IN_RANGE)].map((m) => m[1].split(".").map(Number).concat([0, 0, 0]));
-  const o = vers(oldR);
-  const n = vers(newR);
-  if (!o.length) return "major";
+function expandRange(r, eco) {
+  if (eco === "npm" || eco === "cargo") {
+    let s = String(r);
+    if (eco === "cargo") s = s.split(",").map((c) => c.trim().replace(/^(?=\d)/, "^")).join(" ");
+    try {
+      return new semver.Range(s).range || "*";
+    } catch {
+      return null;
+    }
+  }
+  return String(r);
+}
+
+/** Index of the first component that differs, or -1. Missing components count as 0. */
+function firstDiff(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return i;
+  return -1;
+}
+
+/**
+ * Grade a change of constraint; null means the two constraints are the same set of versions. After expansion the
+ * constraint must keep its shape (same operators, same number of versions, same precision where precision means
+ * something, same pre-release text); then each version is compared with its counterpart and the largest step wins,
+ * so moving only the upper bound from <1 to <2 is major. Any other change of shape is major. For npm and Cargo a
+ * change in the leftmost non-zero component is major (`^0.2` to `^0.3` and `^0.0.3` to `^0.0.4` do not overlap),
+ * as both treat it as the breaking one.
+ */
+export function bumpKind(oldR, newR, eco = "python") {
+  const o = expandRange(oldR, eco);
+  const n = expandRange(newR, eco);
+  if (o === null || n === null) return "major";
+  if (o === n) return eco === "python" || eco === "go" ? "patch" : null;
+  const precise = (r, v, at) => eco !== "python" || r.slice(0, at).endsWith("~=") || r.slice(at + v.length).startsWith(".*");
+  const shape = (r) => r.replace(VERSION_IN_RANGE, (v, num, at) => (precise(r, v, at) ? `#${num.split(".").length}` : "#"));
+  if (shape(o) !== shape(n)) return "major";
+  const vers = (r) => [...r.matchAll(VERSION_IN_RANGE)].map((m) => m[1].split(".").map(Number));
+  const ov = vers(o);
+  const nv = vers(n);
+  if (!ov.length) return "major";
+  const zeroMajor = eco === "npm" || eco === "cargo";
+  const rank = { patch: 0, minor: 1, major: 2 };
   let kind = "patch";
-  for (let i = 0; i < o.length; i++) {
-    if (n[i][0] !== o[i][0]) return "major";
-    if (n[i][1] !== o[i][1]) kind = "minor";
+  for (let i = 0; i < ov.length; i++) {
+    const d = firstDiff(ov[i], nv[i]);
+    if (d < 0) continue;
+    let lead = 0;
+    if (zeroMajor) {
+      const nz = (v) => { const k = v.findIndex((x) => x !== 0); return k < 0 ? Math.max(v.length - 1, 0) : k; };
+      lead = Math.min(nz(ov[i]), nz(nv[i]));
+    }
+    const step = d <= lead ? "major" : d === lead + 1 ? "minor" : "patch";
+    if (rank[step] > rank[kind]) kind = step;
   }
   return kind;
 }

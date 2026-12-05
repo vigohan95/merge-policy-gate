@@ -3,8 +3,8 @@
 //   2. Rovo agent actions    -> evaluatePullRequest(), explainRule(), policyTemplate(), lastVerdict()
 //   3. rovo:mcp              -> the same actions exposed as tools to other agents
 import { kvs } from "@forge/kvs";
-import { parsePolicy, evaluate, verdictMessage, classifyDependencyDiff, dynamicDependencyFiles, findJiraKey, RULES, DEFAULT_POLICY } from "./policy.js";
-import { getPullRequest, getDiffstat, getFileAt, summarize } from "./bitbucket.js";
+import { parsePolicy, evaluate, verdictMessage, dependencyChanges, findJiraKey, RULES, DEFAULT_POLICY } from "./policy.js";
+import { getPullRequest, getDiffstat, getFileAt, getRepository, summarize } from "./bitbucket.js";
 
 const POLICY_PATH = "MERGE-POLICY.md";
 
@@ -21,31 +21,12 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
   const policyText = facts.destinationCommit ? await getFileAt(workspace, repo, facts.destinationCommit, POLICY_PATH) : null;
   const { policy, source } = parsePolicy(policyText);
 
-  // Dependency bumps: compare each dependency file between destination and source commits.
-  const depChanges = [];
-  const depFiles = new Set(policy.dependency_files || []);
-  const changed = new Set(facts.changedFiles);
-  const both = (f) => Promise.all([
-    facts.destinationCommit ? getFileAt(workspace, repo, facts.destinationCommit, f) : null,
-    facts.sourceCommit ? getFileAt(workspace, repo, facts.sourceCommit, f) : null,
-  ]);
-  for (const f of facts.changedFiles) {
-    if (!depFiles.has(f)) continue;
-    const [oldText, newText] = await both(f);
-    depChanges.push(...classifyDependencyDiff(oldText, newText, f));
-    // setuptools `dynamic` dependencies live in another file: if this pull request changes that file too, it is
-    // read as a requirements file even when the policy does not list it.
-    if (f.split("/").pop() === "pyproject.toml") {
-      const dir = f.includes("/") ? f.slice(0, f.lastIndexOf("/") + 1) : "";
-      for (const rel of new Set([...dynamicDependencyFiles(oldText), ...dynamicDependencyFiles(newText)])) {
-        const dep = (dir + rel).replace(/^\.\//, "");
-        if (depFiles.has(dep) || !changed.has(dep)) continue;
-        depFiles.add(dep);
-        const [o, n] = await both(dep);
-        depChanges.push(...classifyDependencyDiff(o, n, dep));
-      }
-    }
-  }
+  // Dependency bumps: dependency files, and the files listed pyproject.toml files take dynamic dependencies from,
+  // compared between the destination commit (old path) and the source commit (new path). See dependencyChanges.
+  const depChanges = await dependencyChanges(policy, diffstat, (side, path) => {
+    const commit = side === "old" ? facts.destinationCommit : facts.sourceCommit;
+    return commit ? getFileAt(workspace, repo, commit, path) : null;
+  });
 
   // Linked Jira work item key from the branch name or the title. A Bitbucket-scoped Forge app cannot also
   // hold Jira site scopes, so the status check (jira_allowed_statuses) runs only when a status is supplied
@@ -249,15 +230,37 @@ jira_required: false
 
 // ---- 4. web trigger: verdict feed for the Jira-side explainer app --------------------------
 // GET ?workspace=..&repository=..&pr=..[&live=1][&jiraStatus=..]  -> stored verdict, or a fresh evaluation with live=1
-// GET ?jira=KAN-3                                                 -> every evaluated pull request of that work item
-// Not authenticated: anyone with the URL can read verdict records, so the URL is shared like a link.
+// GET ?jira=KAN-3                                                 -> evaluated pull requests of that work item
+// The feed is not authenticated, so it only ever answers about repositories named in the FEED_PUBLIC_REPOS
+// environment variable ("workspace/repo,..."; empty means none) that Bitbucket reports as public at the time of the
+// request. Everything else, including the stored records and the Jira index, gets 403 or is left out.
 // live=1 evaluates without storing anything (see evaluatePR). Unknown pull requests return 404.
+function feedRepos() {
+  return new Set(String(process.env.FEED_PUBLIC_REPOS || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+}
+
+async function servable(workspace, repository, cache = new Map()) {
+  const name = `${decodeURIComponent(String(workspace || ""))}/${decodeURIComponent(String(repository || ""))}`.toLowerCase();
+  if (!feedRepos().has(name)) return false;
+  if (!cache.has(name)) {
+    const [ws, rp] = name.split("/");
+    cache.set(name, getRepository(encodeURIComponent(ws), encodeURIComponent(rp)).then((r) => r.is_private === false).catch(() => false));
+  }
+  return cache.get(name);
+}
+
+const NOT_SERVED = { error: "this feed only answers about the public demo repositories it is configured for" };
+
 export async function verdictFeed(request) {
   const q = request.queryParameters || {};
   const jiraKey = first(q.jira);
   if (jiraKey) {
     if (!/^[A-Z][A-Z0-9]{1,9}-\d+$/.test(String(jiraKey).toUpperCase())) return json(400, { error: "jira must be a work item key like KAN-3" });
-    return json(200, await pullRequestsForJira(jiraKey));
+    const all = await pullRequestsForJira(jiraKey);
+    const cache = new Map();
+    const pullRequests = [];
+    for (const pr of all.pullRequests) if (await servable(pr.workspace, pr.repo, cache)) pullRequests.push(pr);
+    return json(200, { ...all, pullRequests });
   }
   const workspace = first(q.workspace);
   const repository = first(q.repository);
@@ -266,6 +269,7 @@ export async function verdictFeed(request) {
   if (!workspace || !repository || !prId) {
     return json(400, { error: "workspace, repository and pr are required (or jira=KEY)" });
   }
+  if (!(await servable(workspace, repository))) return json(403, NOT_SERVED);
   try {
     if (live) {
       const { record } = await evaluatePR(encodeURIComponent(workspace), encodeURIComponent(repository), prId, { jiraStatus: first(q.jiraStatus), live: true });

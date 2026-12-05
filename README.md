@@ -80,8 +80,9 @@ of `key: value` nesting. Nothing in the policy file is executed.
   [`JUDGES.md`](JUDGES.md)); the video was recorded with the listed app, `3bf737b7-2d6f-4c7e-a8d5-93a66aef739c`.
 - **Verdict feed** (`webtrigger` `verdict-feed`): `GET …?workspace=<slug>&repository=<slug>&pr=<id>[&live=1]`
   returns the stored verdict, or evaluates now with `live=1`. The Jira-side Merge Gate Explainer reads this.
-  The feed does not authenticate callers: anyone holding the URL can read the verdicts, so share it like a link (see
-  [`PRIVACY.md`](PRIVACY.md)).
+  The feed does not authenticate callers, so it only answers about repositories listed in the app's
+  `FEED_PUBLIC_REPOS` variable that Bitbucket reports as public at request time (our production install:
+  `hanvigo-dev/gate-demo`); anything else gets 403 and is left out of `?jira=` answers (see [`PRIVACY.md`](PRIVACY.md)).
 
   A ready-made skill file for coding agents (Claude Code, Codex and other MCP clients) lives in
   [`skills/merge-policy-gate/SKILL.md`](skills/merge-policy-gate/SKILL.md): when to call which tool, how to plan a
@@ -111,7 +112,8 @@ forge webtrigger create -e development -f verdict-feed
 
 - Verdicts are only *Required* on Premium; elsewhere they are advisory but visible.
 - The Jira status of the linked work item is not checked by the merge check itself (scope split above). A key in
-  the branch or title can be required; status rules apply when a status is supplied through the MCP tool.
+  the branch or title is required only when `jira_required` is on; `jira_allowed_statuses` is checked only when the
+  caller supplies a status (the Explainer's work item lookup does).
 - Dependency bumps (§2.2) are read from `requirements*.txt` (PEP 508 lines), `package.json` (dependencies, dev,
   optional and peer), `pyproject.toml` (PEP 621 dependencies and extras, PEP 735 groups, Poetry tables including
   multiple-constraint arrays), `Cargo.toml` (dependency, dev, build, `target.<cfg>` and `[workspace.dependencies]`
@@ -119,10 +121,19 @@ forge webtrigger create -e development -f verdict-feed
   where it is declared and under its environment marker, so a same-named optional, target or other-Python entry
   cannot mask a bump of the main one. The whole constraint is compared: raising only an upper bound by a major
   version is major, and a change of source (npm alias target, git ref, `package` rename, path to `workspace = true`,
-  extras, a `replace` target) needs a human. setuptools `dynamic` dependency files are followed when the same pull
-  request changes them; dynamic dependencies from a source the gate cannot read make any `pyproject.toml` change
-  need a human. A dependency file or line that does not parse is reported as `unparsable` and always needs a human.
-  Out of scope: lock files, and the `go`, `toolchain`, `tool` and `retract` lines of `go.mod`.
+  extras, a `replace` target, a `-r`/`-c`/`-e`/index option in requirements) needs a human. npm ranges are compared
+  the way npm expands them (`^0.2` to `^0.3` is major, `1.x` and `1.*` are the same), Cargo the same way with a bare
+  version read as `^`, and a Python `~=` keeps its precision (`~=1.2` to `~=1.2.0` is major). Two constraints on one
+  package under one marker are both kept. setuptools `dynamic` dependency files are followed for every
+  `pyproject.toml` the policy lists, changed or not: a pull request that edits only the referenced file is read, with
+  `./` and subdirectories resolved and renames matched by old and new path. When the dynamic source is not a
+  setuptools `file` (a build backend plugin, `setup.py`), a change to the parsed TOML of `pyproject.toml` (not to a
+  comment) or to `setup.py`/`setup.cfg` next to it needs a human; other files such a backend reads are not followed.
+  A dependency file or line that does not parse (an unpaired quote in `go.mod`, a `replace` without a version whose
+  target is not a local path) is reported as `unparsable` and always needs a human. Go pseudo-versions change their
+  timestamp and commit on every snapshot, so a new snapshot is graded major: a conservative hold, not a semver claim.
+  Out of scope: lock files, npm `overrides`, Cargo `[patch]`, and the `module`, `go`, `toolchain`, `tool`, `retract`,
+  `godebug` and `ignore` lines of `go.mod`.
 - The policy is read from the destination branch's head commit at evaluation time.
 
 MIT License.

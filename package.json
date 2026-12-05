@@ -18,6 +18,7 @@
     "@forge/react": "^12.4.0",
     "@forge/resolver": "^2.0.2",
     "react": "^18.3.1",
+    "semver": "^7.8.6",
     "smol-toml": "^1.9.1"
   }
 }

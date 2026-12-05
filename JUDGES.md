@@ -51,7 +51,7 @@ Quick checks to try:
 | touch `Dockerfile` or `bitbucket-pipelines.yml` without a second reviewer | held `§2.1` |
 | bump a dependency's major version in `requirements.txt`, `pyproject.toml`, `package.json`, `go.mod` or `Cargo.toml` | held `§2.2`; patch/minor passes |
 | more than 400 changed lines or 20 files | held `§3.4` |
-| mark the pull request as draft | held `§3.5` |
+| mark the pull request as draft (with `block_drafts: true`, the default) | held `§3.5` |
 | a reviewer other than the author approves | the check re-runs on the review event; `§2.1`/`§2.2` release without a push |
 | set `jira_required: true` and push a branch without a key | held `§4.1` |
 
@@ -63,14 +63,18 @@ Quick checks to try:
    read-only Teamwork Graph scopes `read:graph:issue:jira`, `read:graph:issue-status:jira`,
    `read:graph:pull-request:external`, `read:graph:user:atlassian`.
 2. Open Rovo chat, change agent → **Merge Gate Explainer**.
-3. First message: `Connect this site to the Merge Policy Gate. The verdict feed URL is <feed URL>` (the URL from the
-   Devpost page, or `forge webtrigger list -e production` in your own gate installation). Confirm the UPDATE action.
+3. Nothing to connect: the judges copy is fixed to our production gate's feed, and that feed answers only about the
+   public demo repository `hanvigo-dev/gate-demo`. (The listed app asks a Jira administrator to connect a feed URL
+   once; a non-administrator is refused.)
 4. Ask:
    - `Why is pull request 2 in hanvigo-dev/gate-demo held?` → live evaluation, rules, unblock steps. Start here: it
      works on any site, with no Bitbucket link or Jira work item needed. Expected: held `§2.1` and `§2.2`.
-   - `Which pull requests of KAN-3 are held, and why?` → work item status from the Teamwork Graph, then the newest five
+   - `Which pull requests of KAN-3 are held, and why?` → the work item is read first as you through Jira REST (no
+     access, no answer), its status from the Teamwork Graph as you, or from those REST fields when the graph has
+     nothing, then the newest five
      pull requests the merge check has indexed under that key; each is re-evaluated live with the current status
-     (rule §4.1) when the status is known, and falls back to the stored verdict if the feed answers with an error. KAN-3 lives on our
+     (rule §4.1) when the status is known, and falls back to the stored verdict if that call fails or answers with a
+     non-200 status. KAN-3 lives on our
      demo site. On your own site this needs a work item whose key the gate has seen in a branch, and that site linked
      to the Bitbucket workspace so the Teamwork Graph has the pull request.
    - `What does rule 2.2 mean?` / `Give me a starter MERGE-POLICY.md` → the *adopt-merge-policy* skill.
@@ -84,8 +88,8 @@ MCP tools that work from Claude Code, Cursor or any other client are served by t
 Explainer (`rovo:mcp`, tools `explain-pull-request`, `stored-verdict`, `work-item-pull-requests`, `explain-rule`,
 `policy-template`). They call this gate's verdict feed: `explain-pull-request` evaluates live and returns the result without storing it, `stored-verdict` returns what the merge check stored.
 
-On your own Jira site: install the Explainer from the Devpost installation link (the judges copy), run `connect-gate` with the production feed
-URL from the Devpost page, and turn on *Expose tools to MCP-compatible apps* under Atlassian Administration → Apps →
+On your own Jira site: install the Explainer from the Devpost installation link (the judges copy, already wired to
+the production feed), and turn on *Expose tools to MCP-compatible apps* under Atlassian Administration → Apps →
 Sites → your site → Connected apps. Then:
 
 ```

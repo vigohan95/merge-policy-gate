@@ -31,9 +31,12 @@ uninstalled, Forge keeps the app's storage for 28 days so a reinstall can recove
 
 The verdict is shown on the pull request to anyone who can open it. The app also exposes a read-only web trigger
 ("verdict feed") that returns verdict records by workspace, repository and pull request number, or by Jira key, so
-that the companion Jira app and Jira Automation rules can read it. Forge web triggers are not authenticated by
-default, and Bitbucket's repository permissions do not apply to this URL: anyone who has the URL can read the
-verdicts it serves. Treat the URL like a shared link and give it only to the Jira site and rules that need it.
+that the companion Jira app and Jira Automation rules can read it. Forge web triggers are not authenticated, and
+Bitbucket's repository permissions do not apply to this URL, so the feed serves only repositories named in the app's
+`FEED_PUBLIC_REPOS` setting that Bitbucket reports as public when the request arrives. Requests about any other
+repository get 403, and their pull requests are left out of answers by Jira key. With the setting empty the feed
+serves nothing. Private repositories would need service-to-service authentication and a per-user Bitbucket
+permission check, which this version does not have.
 
 ## Third parties and egress
 

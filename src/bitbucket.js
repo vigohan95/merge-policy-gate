@@ -17,6 +17,11 @@ export async function getPullRequest(workspace, repo, id) {
   return getJson(route`/2.0/repositories/${workspace}/${repo}/pullrequests/${id}`);
 }
 
+/** Repository metadata ({ full_name, is_private, ... }). */
+export async function getRepository(workspace, repo) {
+  return getJson(route`/2.0/repositories/${workspace}/${repo}`);
+}
+
 /** All diffstat pages: [{ status, lines_added, lines_removed, old: {path}, new: {path} }]. */
 export async function getDiffstat(workspace, repo, id) {
   const values = [];
