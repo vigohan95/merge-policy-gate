@@ -65,11 +65,19 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
   // live=1, the Re-evaluate and Dry-run buttons) gets the fresh result back and no verdict is written (the card may still cache the repo uuid map), so the
   // GET-declared actions stay reads and stored-verdict keeps meaning "what the merge check decided".
   if (opts.live) return { decision, facts, policySource: source, message, record };
-  const kept = await storeNewest(verdictStore(verdictKey(fullName, prId)), record).catch((e) => {
+  const key = verdictKey(fullName, prId);
+  // A response can arrive late with the same updated_on as a newer one (an approval revoked without moving it), so
+  // the pull request is read once more before writing; if what the verdict rests on changed, it is not written.
+  const stillCurrent = async () => sameSnapshot(facts, summarize(await getPullRequest(workspace, repo, prId), []));
+  const kept = await storeNewest(verdictStore(key), record, stillCurrent).catch((e) => {
     console.error("verdict store failed", e);
-    return false;
+    return null;
   });
-  if (!kept) return { decision, facts, policySource: source, message, record, stale: true };
+  if (kept === null) return { decision, facts, policySource: source, message, record };
+  if (kept === false) {
+    const current = await readVerdict(key).catch(() => null);
+    return { decision, facts, policySource: source, message, record, stale: true, current };
+  }
   // Remember uuid -> slugs so the pull-request card (which only sees the repository UUID) can find this repo.
   const repoUuid = pr.destination?.repository?.uuid;
   if (repoUuid) {
@@ -157,13 +165,29 @@ export async function run(event) {
   const repo = event.repository?.uuid;
   const prId = event.pullrequest?.id;
   try {
-    const { decision, message } = await evaluatePR(workspace, repo, prId);
-    return { success: decision.allowed, message: trim(message) };
+    const r = await evaluatePR(workspace, repo, prId);
+    // This check's verdict lost to a newer one (or the pull request changed under it): answer with what is stored,
+    // so Bitbucket never gets a pass the gate itself refused to record.
+    if (r.stale) return staleAnswer(r.current);
+    return { success: r.decision.allowed, message: trim(r.message) };
   } catch (e) {
     // A failed check is treated as a block by Bitbucket; say why instead of failing silently.
     console.error("merge check error", e);
     return { success: false, message: trim(`Merge Policy Gate: could not evaluate (${String(e.message || e)}). rules=[§5.1]`) };
   }
+}
+
+export function staleAnswer(current) {
+  if (current && Array.isArray(current.reasons) && Array.isArray(current.rules)) {
+    return { success: current.allowed === true, message: trim(verdictMessage(current, current.policySource || "stored")) };
+  }
+  return { success: false, message: "Merge Policy Gate: held · the pull request changed while it was being checked; run the check again. rules=[§5.1]" };
+}
+
+/** True when a fresh read of the pull request still shows what the verdict was based on. */
+export function sameSnapshot(facts, now) {
+  const fields = ["updatedOn", "sourceCommit", "destinationCommit", "title", "draft", "approvalsByOthers", "sourceBranch", "state"];
+  return fields.every((f) => facts[f] === now[f]);
 }
 
 function trim(s) {
@@ -312,11 +336,16 @@ export function supersedes(stored, rec) {
  * a 429) it reads again and decides again. Nothing older than what is stored is ever written. Returns false when
  * `record` was not kept; throws when the store keeps failing.
  */
-export async function storeNewest(store, record) {
+export async function storeNewest(store, record, stillCurrent) {
   let lastError;
+  let checked = false;
   for (let i = 0; i < 6; i++) {
     const cur = await store.get();
     if (cur && supersedes(cur.record, record)) return false;
+    if (stillCurrent && !checked) {
+      if (!(await stillCurrent())) return false;
+      checked = true;
+    }
     const row = { rev: (cur?.rev || 0) + 1, order: verdictOrder(record), record };
     try {
       if (cur?.rev) await store.replace(row, cur.rev);

@@ -399,21 +399,23 @@ export function dynamicDependencySources(pyprojectText) {
     const dyn = (Array.isArray(doc.project?.dynamic) ? doc.project.dynamic : []).filter((f) => f === "dependencies" || f === "optional-dependencies");
     const st = doc.tool?.setuptools?.dynamic || {};
     const files = [];
+    const groups = {};
     let unknown = false;
-    const add = (e) => {
+    const add = (group, e) => {
       const list = [].concat(e?.file || []).filter((f) => typeof f === "string");
       if (!list.length) unknown = true;
       files.push(...list);
+      groups[group] = list;
     };
-    if (dyn.includes("dependencies")) add(st.dependencies);
+    if (dyn.includes("dependencies")) add("dependencies", st.dependencies);
     if (dyn.includes("optional-dependencies")) {
-      const opt = isTable(st["optional-dependencies"]) ? Object.values(st["optional-dependencies"]) : [];
+      const opt = isTable(st["optional-dependencies"]) ? Object.entries(st["optional-dependencies"]) : [];
       if (!opt.length) unknown = true;
-      opt.forEach(add);
+      for (const [name, e] of opt) add(`optional-dependencies.${name}`, e);
     }
-    return { files: [...new Set(files)], unknown };
+    return { files: [...new Set(files)], groups, unknown };
   } catch {
-    return { files: [], unknown: false };
+    return { files: [], groups: {}, unknown: false };
   }
 }
 
@@ -562,16 +564,24 @@ export async function dependencyChanges(policy, diffstat, read) {
     if (ent) [oldText, newText] = await textsOf(ent);
     else oldText = newText = await readOnce("old", path); // not in the diff, so the same on both sides (null if absent)
     // Only a pyproject.toml declares dynamic dependencies; the other side of a rename into or out of the name does not.
-    const oldSrc = isPyproject(oldPath) ? dynamicDependencySources(oldText) : { files: [], unknown: false };
-    const newSrc = isPyproject(newPath) ? dynamicDependencySources(newText) : { files: [], unknown: false };
+    const none = { files: [], groups: {}, unknown: false };
+    const oldSrc = isPyproject(oldPath) ? dynamicDependencySources(oldText) : none;
+    const newSrc = isPyproject(newPath) ? dynamicDependencySources(newText) : none;
     const resolve = (src, p) => src.files.map((rel) => repoPath(dirOf(p), rel));
+    const resolveGroups = (src, p) => Object.fromEntries(Object.entries(src.groups).map(([g, l]) => [g, l.map((rel) => repoPath(dirOf(p), rel))]));
     const oldRefs = oldPath ? resolve(oldSrc, oldPath) : [];
     const newRefs = newPath ? resolve(newSrc, newPath) : [];
+    const oldGroups = oldPath ? resolveGroups(oldSrc, oldPath) : {};
+    const newGroups = newPath ? resolveGroups(newSrc, newPath) : {};
     if (oldRefs.includes(null) || newRefs.includes(null)) {
       out.push({ package: `${newPath || oldPath} (dynamic dependency file outside the repository)`, kind: "unparsable" });
       continue;
     }
-    const same = oldRefs.length === newRefs.length && [...oldRefs].sort().join("\n") === [...newRefs].sort().join("\n");
+    // Same files in each group, not just the same files: a file moved from the default install to an extra changes
+    // what gets installed even when the set of files is unchanged.
+    const groupNames = [...new Set([...Object.keys(oldGroups), ...Object.keys(newGroups)])].sort();
+    const groupKey = (gs) => JSON.stringify(groupNames.map((g) => [g, [...(gs[g] || [])].sort()]));
+    const same = groupKey(oldGroups) === groupKey(newGroups);
     if (same) {
       for (const r of oldRefs) {
         const ts = touching.get(r) || [];
@@ -594,7 +604,8 @@ export async function dependencyChanges(policy, diffstat, read) {
     } else {
       // The pyproject points somewhere else now (moved, re-pointed, or dynamic only on one side): compare what the
       // old side installed with what the new side installs, file contents included even where they did not change.
-      const key = `${oldRefs.join("|")}=>${newRefs.join("|")}`;
+      // Each group (dependencies, every extra) is compared on its own, so files swapped between groups show up.
+      const key = `${groupKey(oldGroups)}=>${groupKey(newGroups)}`;
       if (!combined.has(key)) {
         combined.add(key);
         const gather = async (side, refs) => {
@@ -606,10 +617,12 @@ export async function dependencyChanges(policy, diffstat, read) {
           }
           return parts.join("\n");
         };
-        const o = await gather("old", oldRefs);
-        const n = await gather("new", newRefs);
-        if (o === null || n === null) out.push({ package: `${newPath || oldPath} (dynamic dependency file could not be read)`, kind: "unparsable" });
-        else out.push(...classifyDependencyDiff(o, n, `${newPath || oldPath} dynamic dependencies`, "requirements.txt"));
+        for (const g of groupNames) {
+          const o = await gather("old", oldGroups[g] || []);
+          const n = await gather("new", newGroups[g] || []);
+          if (o === null || n === null) out.push({ package: `${newPath || oldPath} (dynamic dependency file could not be read)`, kind: "unparsable" });
+          else out.push(...classifyDependencyDiff(o, n, `${newPath || oldPath} ${g}`, "requirements.txt"));
+        }
         // This compared one project's old files with its new ones; another pyproject.toml that reads one of the same
         // files at the same path on both sides still needs its own comparison, so nothing is marked done here.
         for (const r of new Set([...oldRefs, ...newRefs])) {

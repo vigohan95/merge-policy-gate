@@ -140,5 +140,11 @@ forge webtrigger create -e development -f verdict-feed
   Out of scope: lock files, npm `overrides`, Cargo `[patch]`, and the `module`, `go`, `toolchain`, `tool`, `retract`,
   `godebug` and `ignore` lines of `go.mod`.
 - The policy is read from the destination branch's head commit at evaluation time.
+- When a `pyproject.toml` reads its dependencies from two files that both stay where they are, each file is
+  compared on its own. Moving an unchanged line from one to the other shows up as a remove plus an add and is held:
+  a false hold that a reviewer clears, never a missed bump.
+- Verdicts moved from plain storage to an entity with a revision. During the deploy that switches them, an
+  evaluation still running on the previous version can write a newer plain record after the new version has
+  already read the old one, and the older verdict is kept until the next check of that pull request.
 
 MIT License.

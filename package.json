@@ -8,7 +8,7 @@
   "license": "MIT",
   "private": true,
   "scripts": {
-    "test": "node --test",
+    "test": "node --test --experimental-test-module-mocks",
     "lint": "forge lint"
   },
   "dependencies": {

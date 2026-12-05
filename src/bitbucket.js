@@ -67,5 +67,6 @@ export function summarize(pr, diffstat) {
     sourceBranch: pr.source?.branch?.name,
     title: pr.title,
     state: pr.state,
+    updatedOn: pr.updated_on || null,
   };
 }
