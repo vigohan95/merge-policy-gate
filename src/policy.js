@@ -463,12 +463,18 @@ export async function dependencyChanges(policy, diffstat, read) {
   const formatOf = (p) => (PARSERS[base(p)] ? base(p) : "requirements.txt");
   const dirOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
   const byPath = new Map();
+  const touching = new Map(); // path -> every entry with that path on either side (a rename away plus a new file)
   const entries = [];
   for (const e of diffstat || []) {
     const ent = { old: e.old?.path || null, new: e.new?.path || null };
     if (!ent.old && !ent.new) continue;
     entries.push(ent);
-    for (const p of [ent.old, ent.new]) if (p) byPath.set(p, ent);
+    for (const p of [ent.old, ent.new]) {
+      if (!p) continue;
+      byPath.set(p, ent);
+      if (!touching.has(p)) touching.set(p, []);
+      if (!touching.get(p).includes(ent)) touching.get(p).push(ent);
+    }
   }
   const cache = new Map();
   const readOnce = (side, path) => {
@@ -543,6 +549,7 @@ export async function dependencyChanges(policy, diffstat, read) {
 
   const seen = new Set();
   const combined = new Set();
+  const pathDone = new Set();
   for (const path of pyprojects) {
     const ent = byPath.get(path);
     if (ent && seen.has(ent)) continue;
@@ -566,14 +573,17 @@ export async function dependencyChanges(policy, diffstat, read) {
     const same = oldRefs.length === newRefs.length && [...oldRefs].sort().join("\n") === [...newRefs].sort().join("\n");
     if (same) {
       for (const r of oldRefs) {
-        const target = byPath.get(r);
-        if (!target) continue;
-        if (target.old === target.new || !target.old || !target.new) {
+        const ts = touching.get(r) || [];
+        if (!ts.length) continue;
+        const target = ts[0];
+        if (ts.length === 1 && (target.old === target.new || !target.old || !target.new)) {
           await classify(target, "requirements.txt");
-        } else if (!done.has(r)) {
-          // The referenced file was renamed while the pyproject.toml still points at the old path: what gets
-          // installed is what sits at that path on each side, which on the new side may be nothing.
-          done.set(r, "requirements.txt");
+        } else if (!pathDone.has(r)) {
+          // The referenced file was renamed while the pyproject.toml still points at the old path (and maybe a
+          // new file was written there): what gets installed is what sits at that path on each side, which on
+          // the new side may be nothing.
+          pathDone.add(r);
+          for (const t of ts) if (!done.has(t)) done.set(t, "requirements.txt");
           const o = await readOnce("old", r);
           const n = await readOnce("new", r);
           if (o === null || o === undefined || n === null || n === undefined) out.push({ package: `${r} (dynamic dependency file of ${newPath || oldPath} missing after the change)`, kind: "unparsable" });

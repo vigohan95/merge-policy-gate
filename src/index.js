@@ -10,6 +10,7 @@ const POLICY_PATH = "MERGE-POLICY.md";
 
 /** Evaluate a pull request end to end. Returns { decision, facts, policySource, message }. */
 export async function evaluatePR(workspace, repo, prId, opts = {}) {
+  const startedAt = new Date().toISOString();
   const pr = await getPullRequest(workspace, repo, prId);
   const diffstat = await getDiffstat(workspace, repo, prId);
   const facts = summarize(pr, diffstat);
@@ -51,11 +52,17 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
     policySource: source,
     facts: { changedFiles: facts.changedFiles.length, changedLines: facts.changedLines, approvalsByOthers: facts.approvalsByOthers, draft: facts.draft, jira },
     evaluatedAt: new Date().toISOString(),
+    // Which snapshot of the pull request this verdict is about, so a slower check of an older snapshot (say,
+    // before the title moved it from ABC-1 to ABC-2) cannot overwrite a newer one when it finishes last.
+    prUpdatedOn: pr.updated_on || null,
+    startedAt,
   };
   // Only the merge check (run) stores a verdict. Every other caller (agent actions, MCP tools, the feed with
   // live=1, the Re-evaluate and Dry-run buttons) gets the fresh result back and no verdict is written (the card may still cache the repo uuid map), so the
   // GET-declared actions stay reads and stored-verdict keeps meaning "what the merge check decided".
   if (opts.live) return { decision, facts, policySource: source, message, record };
+  const stored = await kvs.get(verdictKey(fullName, prId)).catch(() => null);
+  if (supersedes(stored, record)) return { decision, facts, policySource: source, message, record, stale: true };
   await kvs.set(verdictKey(fullName, prId), record).catch((e) => console.error("verdict store failed", e));
   // Remember uuid -> slugs so the pull-request card (which only sees the repository UUID) can find this repo.
   const repoUuid = pr.destination?.repository?.uuid;
@@ -250,6 +257,16 @@ async function servable(workspace, repository, cache = new Map()) {
     cache.set(name, getRepository(encodeURIComponent(ws), encodeURIComponent(rp)).then((r) => r.is_private === false).catch(() => false));
   }
   return cache.get(name);
+}
+
+/**
+ * True when the stored record is about a newer snapshot of the pull request than `rec` (or the same snapshot,
+ * checked later), so `rec` must not replace it. Records written before these fields existed never win.
+ */
+export function supersedes(stored, rec) {
+  if (!stored || !stored.prUpdatedOn || !rec.prUpdatedOn) return false;
+  if (stored.prUpdatedOn !== rec.prUpdatedOn) return stored.prUpdatedOn > rec.prUpdatedOn;
+  return String(stored.startedAt || "") > String(rec.startedAt || "");
 }
 
 /** True when a stored verdict record is currently linked to this Jira key. */
