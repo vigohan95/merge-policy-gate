@@ -57,7 +57,7 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
     evaluatedAt: new Date().toISOString(),
   };
   // Only the merge check (run) stores a verdict. Every other caller (agent actions, MCP tools, the feed with
-  // live=1, the Re-evaluate and Dry-run buttons) gets the fresh result back and nothing is written, so the
+  // live=1, the Re-evaluate and Dry-run buttons) gets the fresh result back and no verdict is written (the card may still cache the repo uuid map), so the
   // GET-declared actions stay reads and stored-verdict keeps meaning "what the merge check decided".
   if (opts.live) return { decision, facts, policySource: source, message, record };
   await kvs.set(verdictKey(fullName, prId), record).catch((e) => console.error("verdict store failed", e));

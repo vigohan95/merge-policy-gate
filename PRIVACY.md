@@ -22,8 +22,8 @@ In Forge hosted storage (`storage:app`, data stays inside Atlassian's infrastruc
 - a mapping from repository UUID to repository slug;
 - an index from Jira work item key to the pull requests above.
 
-No account IDs, names, e-mail addresses or other personal data are stored. Records are overwritten on each
-re-evaluation and removed when the app is uninstalled (Forge storage is deleted with the installation).
+No account IDs, names, e-mail addresses or other personal data are stored. Records are overwritten each time
+the merge check runs (live evaluations from the card, the settings page, the agent or MCP are not stored) and removed when the app is uninstalled (Forge storage is deleted with the installation).
 
 ## Who can see the data
 
