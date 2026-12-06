@@ -11,8 +11,8 @@ https://bitbucket.org/hanvigo-dev/gate-demo and a Forge demo Jira site. Evidence
 
 ## 10-minute path (no installation)
 
-Signed out, Bitbucket shows the diff but not the cards in steps 1–3; sign in with any Bitbucket account to see them, or
-read the same verdicts as JSON in step 5.
+Signed out, Bitbucket shows the diff but not the cards in steps 1–3 (we saw them signed in as the workspace owner); the
+same verdicts are readable as JSON in step 5 and on screen in the demo video.
 
 1. Open https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/2 . The merge-checks card shows **held** with
    `§2.1 protected paths changed without a human approval: Dockerfile` and `§2.2 dependency changes need a human

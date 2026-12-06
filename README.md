@@ -17,8 +17,8 @@ Jira site scopes at once, so the agent is a second app; see [docs/DRILL-2026-10-
 
 The demo repository [hanvigo-dev/gate-demo](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/?state=ALL) is
 public and has the gate installed with its own [MERGE-POLICY.md](https://bitbucket.org/hanvigo-dev/gate-demo/src/main/MERGE-POLICY.md).
-Signed out, you can read each pull request's diff and the policy file; the gate's card and the merge-checks panel only
-render for signed-in Bitbucket users. The verdict itself is readable without signing in, as JSON from the verdict feed
+Signed out, you can read each pull request's diff and the policy file; the gate's card and the merge-checks panel do not
+render signed out. The verdict itself is readable without signing in, as JSON from the verdict feed
 (URL in the Devpost entry, see [JUDGES.md](JUDGES.md) step 5), and on screen in the demo video. Each pull request is one case:
 
 | PR | Change | Verdict |
