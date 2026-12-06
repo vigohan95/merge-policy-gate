@@ -17,18 +17,21 @@ Jira site scopes at once, so the agent is a second app; see [docs/DRILL-2026-10-
 
 The demo repository [hanvigo-dev/gate-demo](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/?state=ALL) is
 public and has the gate installed with its own [MERGE-POLICY.md](https://bitbucket.org/hanvigo-dev/gate-demo/src/main/MERGE-POLICY.md).
-Each pull request is one case:
+Signed out, you can read each pull request's diff and the policy file; the gate's card and the merge-checks panel only
+render for signed-in Bitbucket users. The verdict itself is readable without signing in, as JSON from the verdict feed
+(URL in the Devpost entry, see [JUDGES.md](JUDGES.md) step 5), and on screen in the demo video. Each pull request is one case:
 
 | PR | Change | Verdict |
 |---|---|---|
-| [#1](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/1) | 6 lines in `src/app.py` and a note | pass, merged (the negative control) |
+| [#1](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/1) | `src/app.py` +4 −1 and one line in `docs/NOTES.md` | pass, merged (the negative control) |
 | [#2](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/2) | adds `Dockerfile`, `httpx` 0.27.0 → 1.0.0 | held · §2.1, §2.2 |
 | [#3](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/3) | one 520-line fixture file | held · §3.4 |
 | [#4](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/4) | only `httpx` 0.27.0 → 1.0.0 | held · §2.2 |
 
-[test/demo-prs.test.js](test/demo-prs.test.js) replays these four pull requests against that policy file, so `npm test`
-fails if this table drifts from the evaluator. Pushing a new commit to #2 or #4 re-runs the check on the new head
-and replaces the stored verdict. The demo video is on [YouTube](https://youtu.be/ZpLTSZBieas).
+[test/demo-prs.test.js](test/demo-prs.test.js) replays these four pull requests offline (files, line counts and the
+`requirements.txt` diff copied from the public API on 2026-12-06) against a copy of that policy file and checks the rules
+each one breaks. A new commit on #2 or #4 triggers a re-evaluation on the new head; the stored verdict is updated when
+that run's write succeeds. The demo video is on [YouTube](https://youtu.be/ZpLTSZBieas).
 
 ## What the gate checks
 
