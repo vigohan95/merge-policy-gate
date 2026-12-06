@@ -13,6 +13,23 @@ Built on Forge for Codegeist 2026. Companion app: **Merge Gate Explainer**, a Ro
 this gate's verdicts and explains them in plain words (a Forge app cannot hold Bitbucket workspace scopes and
 Jira site scopes at once, so the agent is a second app; see [docs/DRILL-2026-10-29.md](docs/DRILL-2026-10-29.md)).
 
+## See it without installing
+
+The demo repository [hanvigo-dev/gate-demo](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/?state=ALL) is
+public and has the gate installed with its own [MERGE-POLICY.md](https://bitbucket.org/hanvigo-dev/gate-demo/src/main/MERGE-POLICY.md).
+Each pull request is one case:
+
+| PR | Change | Verdict |
+|---|---|---|
+| [#1](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/1) | 6 lines in `src/app.py` and a note | pass, merged (the negative control) |
+| [#2](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/2) | adds `Dockerfile`, `httpx` 0.27.0 → 1.0.0 | held · §2.1, §2.2 |
+| [#3](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/3) | one 520-line fixture file | held · §3.4 |
+| [#4](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/4) | only `httpx` 0.27.0 → 1.0.0 | held · §2.2 |
+
+[test/demo-prs.test.js](test/demo-prs.test.js) replays these four pull requests against that policy file, so `npm test`
+fails if this table drifts from the evaluator. Pushing a new commit to #2 or #4 re-runs the check on the new head
+and replaces the stored verdict. The demo video is on [YouTube](https://youtu.be/ZpLTSZBieas).
+
 ## What the gate checks
 
 | Rule | Meaning | Default |
