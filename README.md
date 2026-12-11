@@ -31,7 +31,7 @@ render signed out. The verdict itself is readable without signing in, as JSON fr
 [test/demo-prs.test.js](test/demo-prs.test.js) replays these four pull requests offline (files, line counts and the
 `requirements.txt` diff copied from the public API on 2026-12-06) against a copy of that policy file and checks the rules
 each one breaks. A new commit on #2 or #4 triggers a re-evaluation on the new head; the stored verdict is updated when
-that run's write succeeds. The demo video is on [YouTube](https://youtu.be/ZpLTSZBieas).
+that run's write succeeds. The demo video is on [YouTube](https://youtu.be/JWeLLl00dZY).
 
 ## What the gate checks
 
