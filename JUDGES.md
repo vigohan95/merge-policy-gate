@@ -110,12 +110,13 @@ The demo video shows a live call from MCP Inspector.
 - Required (blocking) checks on Free/Standard workspaces: a Bitbucket plan limit, stated on screen.
 - Writing to Bitbucket or Jira: the gate only reads; the Explainer reads Jira and Bitbucket data and keeps only the feed URL in its own Forge storage; the Automation template comments through
   Jira's own action.
-- A second workspace user for the §3.6 approval-release drill is not available on our demo workspace; the code path is
-  the `avi:bitbucket:reviewer-status-changed` trigger shown in `manifest.yml` and exercised by the unit tests.
 
 ## Evidence
 
 - `docs/DRILL-2026-10-29.md`: first live drill (PR 2 held §2.1/§2.2, PR 1 pass).
+- PR 4 approval drill (2026-12-11): held §2.2 until a second workspace account approved it; the check re-ran on the
+  review event and stored pass ("§2.2 dependency changes present but a human approval is present", "§3.6 1
+  approval(s) from reviewers other than the author"), no new push. Shown in the demo video.
 - `../merge-gate-explainer/docs/AUTOMATION.md`: Automation template and feed reference.
 - Devpost gallery: screenshots of the merge-checks card, the sidebar card, the settings page with dry-run, the Rovo
   conversation on the demo site (connect, explain PR 2, KAN-3 via Teamwork Graph), and the MCP call from MCP Inspector.

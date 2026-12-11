@@ -26,7 +26,7 @@ render signed out. The verdict itself is readable without signing in, as JSON fr
 | [#1](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/1) | `src/app.py` +4 −1 and one line in `docs/NOTES.md` | pass, merged (the negative control) |
 | [#2](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/2) | adds `Dockerfile`, `httpx` 0.27.0 → 1.0.0 | held · §2.1, §2.2 |
 | [#3](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/3) | one 520-line fixture file | held · §3.4 |
-| [#4](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/4) | only `httpx` 0.27.0 → 1.0.0 | held · §2.2 |
+| [#4](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/4) | only `httpx` 0.27.0 → 1.0.0 | pass after a non-author approval on 2026-12-11, no new push (held · §2.2 before) |
 
 [test/demo-prs.test.js](test/demo-prs.test.js) replays these four pull requests offline (files, line counts and the
 `requirements.txt` diff copied from the public API on 2026-12-06) against a copy of that policy file and checks the rules
