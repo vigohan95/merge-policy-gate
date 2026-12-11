@@ -55,7 +55,7 @@ function App() {
       {rec ? (
         <>
           <Inline space="space.100" alignBlock="center">
-            <Lozenge appearance={rec.allowed ? "success" : "removed"} isBold>{rec.allowed ? "PASS" : "HELD"}</Lozenge>
+            <Box xcss={badgeStyle}><Lozenge appearance={rec.allowed ? "success" : "removed"} isBold maxWidth={90}>{rec.allowed ? "PASS" : "HELD"}</Lozenge></Box>
             <Text>{rec.allowed ? "The policy holds; this pull request may merge." : `${rec.violated.length} rule${rec.violated.length === 1 ? "" : "s"} not satisfied.`}</Text>
           </Inline>
           <Stack space="space.0">{rec.rows.map((row) => <RuleRow key={row.rule} row={row} />)}</Stack>
