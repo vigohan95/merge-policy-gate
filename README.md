@@ -123,7 +123,7 @@ repository or a pull request.
 
 ```bash
 npm install
-npm test                 # node --test, 115 tests, no network
+npm test                 # node --test, 117 tests, no network
 forge lint
 forge deploy -e development
 forge install --product bitbucket --site bitbucket.org/<workspace> -e development
