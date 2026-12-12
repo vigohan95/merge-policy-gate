@@ -202,3 +202,14 @@ test("r7: a participant list in an unexpected shape holds a stored pass on §5.1
   const { body } = await feed({ jira: "KAN-9" });
   assert.equal(body.pullRequests[0].allowed, false);
 });
+
+test("r7: the last-verdict action answers in words when the store cannot be read", async () => {
+  reset();
+  rows.has = () => { throw new Error("storage 500"); };
+  try {
+    const last = await lastVerdict({ workspace: "acme", repository: "shop", pullRequestId: 7 });
+    assert.match(String(last), /could not read.*storage 500/i);
+  } finally {
+    delete rows.has;
+  }
+});

@@ -390,7 +390,12 @@ export async function evaluatePullRequest(payload) {
 /** Action: the last stored verdict (what the merge check decided most recently). */
 export async function lastVerdict(payload) {
   const { workspace, repository, pullRequestId } = payload;
-  const rec = await currentVerdict(workspace, repository, pullRequestId);
+  let rec;
+  try {
+    rec = await currentVerdict(workspace, repository, pullRequestId);
+  } catch (e) {
+    return `I could not read the stored verdict for ${workspace}/${repository}#${pullRequestId}: ${String(e.message || e)}. Ask me to evaluate it now.`;
+  }
   if (!rec) return `No stored verdict for ${workspace}/${repository}#${pullRequestId}. Ask me to evaluate it now.`;
   return rec;
 }
