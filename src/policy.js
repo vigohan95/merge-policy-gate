@@ -829,7 +829,7 @@ export const RULES = Object.freeze({
   "§3.5": "Draft pull requests do not merge while block_drafts is on (the default).",
   "§3.6": "A human approval is an Approved review from someone other than the author.",
   "§4.1": "The linked Jira work item (key in the branch name or title) must be in an allowed status.",
-  "§5.1": "Every verdict cites the rules it relied on, and when the gate cannot decide for the current head (an error, or a stored verdict for an older commit) it holds.",
+  "§5.1": "Every verdict cites the rules it relied on, and when the gate cannot decide for the current head (an error, a stored verdict for an older commit, or a stored pass that lost an approval it counted) it holds.",
 });
 
 /**

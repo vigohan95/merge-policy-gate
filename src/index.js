@@ -75,19 +75,22 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
   // head (moved). A confirmed re-read moves readAt forward: the verdict is now known to describe that later moment,
   // so a check that confirmed after it (say, after an approval was revoked) outranks it.
   let moved = false;
-  const stillCurrent = async () => {
-    let same = false;
+  const unchanged = async () => {
     try {
       const now = summarize(await getPullRequest(workspace, repo, prId), []);
-      same = isCommit(now.sourceCommit) && sameSnapshot(facts, now);
+      return isCommit(now.sourceCommit) && sameSnapshot(facts, now);
     } catch {
-      same = false;
+      return false;
     }
+  };
+  const stillCurrent = async () => {
+    const same = await unchanged();
     moved = !same;
     if (same) record.readAt = new Date().toISOString();
     return same;
   };
-  const kept = await storeNewest(verdictStore(key), record, stillCurrent).catch((e) => {
+  const store = verdictStore(key);
+  const kept = await storeNewest(store, record, stillCurrent).catch((e) => {
     console.error("verdict store failed", e);
     return null;
   });
@@ -108,7 +111,33 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
   // Index by Jira key so "which pull requests of KAN-3 are held?" is one lookup (feed ?jira=KAN-3, the explainer
   // agent, Jira Automation). The index holds pointers only; the verdict record stays the single source of truth.
   if (jiraKey) await indexByJira(jiraKey, fullName, prId, record).catch((e) => console.error("jira index failed", e));
+  // A successful write says nothing about the pull request after the last re-read: an approval revoked or a push
+  // during the write (or while the index was updated) leaves this pass behind. One more read after all of it; if the
+  // pull request changed, the pass is taken back from storage and the check holds. This narrows the window and cannot
+  // close it, since Bitbucket and Forge storage are two systems; readers also compare approvals (bindToHead).
+  if (decision.allowed && !(await unchanged())) {
+    await withdraw(store, record);
+    const current = await readVerdict(key).catch(() => null);
+    return { decision, facts, policySource: source, message, record, stale: true, moved: true, current };
+  }
   return { decision, facts, policySource: source, message, record };
+}
+
+// Replace this check's own pass with a §5.1 hold, only while it is still the stored revision: a verdict another check
+// wrote since is newer and stays. If this write fails the pass stays stored; readers still hold it once the head or
+// the approvals it counted have changed.
+async function withdraw(store, record) {
+  if (!store.wrote) return;
+  const held = {
+    ...record,
+    allowed: false,
+    violated: ["§5.1"],
+    satisfied: [],
+    rules: ["§5.1"],
+    reasons: ["§5.1 the pull request changed while this pass was being stored. Run the check again."],
+    staleVerdict: { allowed: record.allowed, rules: record.rules, violated: record.violated, evaluatedAt: record.evaluatedAt },
+  };
+  await store.replace({ rev: store.wrote + 1, order: verdictOrder(held), record: held }, store.wrote).catch((e) => console.error("verdict withdraw failed", e));
 }
 
 function jiraKeyIndex(key) {
@@ -131,7 +160,8 @@ async function indexByJira(key, fullName, prId, record) {
 
 /** Every pull request the gate has evaluated for a Jira work item, newest first, with its stored verdict. */
 export async function pullRequestsForJira(key) {
-  const idx = await kvs.get(jiraKeyIndex(key)).catch(() => null);
+  // A failed index read throws instead of looking like "no pull requests"; the feed answers 502.
+  const idx = await kvs.get(jiraKeyIndex(key));
   if (!idx) return { key: String(key).toUpperCase(), pullRequests: [] };
   const entries = Object.values(idx.pullRequests || {}).sort((a, b) => String(b.evaluatedAt).localeCompare(String(a.evaluatedAt)));
   const pullRequests = [];
@@ -165,19 +195,27 @@ export async function readVerdict(key) {
   return (await kvs.get(key)) ?? null;
 }
 
+// `wrote` is the revision this store last wrote, so a check can take back its own verdict and nothing newer.
 function verdictStore(key) {
   const entity = kvs.entity(VERDICT_ENTITY);
-  return {
+  const store = {
+    wrote: 0,
     async get() {
       const row = await entity.get(key);
       if (row) return row;
       const legacy = await kvs.get(key);
       return legacy ? { record: legacy } : undefined; // no rev: the first write creates the entity
     },
-    create: (row) => entity.set(key, row, { keyPolicy: "FAIL_IF_EXISTS" }),
-    replace: (row, rev) =>
-      kvs.transact().set(key, row, { entityName: VERDICT_ENTITY, conditions: new Filter().and("rev", FilterConditions.equalTo(rev)) }).execute(),
+    async create(row) {
+      await entity.set(key, row, { keyPolicy: "FAIL_IF_EXISTS" });
+      store.wrote = row.rev;
+    },
+    async replace(row, rev) {
+      await kvs.transact().set(key, row, { entityName: VERDICT_ENTITY, conditions: new Filter().and("rev", FilterConditions.equalTo(rev)) }).execute();
+      store.wrote = row.rev;
+    },
   };
+  return store;
 }
 
 // ---- 1. merge check ------------------------------------------------------------------------
@@ -231,15 +269,21 @@ function sameCommit(a, b) {
 export function bindToHead(rec, pr) {
   if (!rec) return rec;
   const now = pr?.source?.commit?.hash || null;
-  const matches = rec.headCommit ? sameCommit(rec.headCommit, now) : unchangedSince(rec, pr);
+  const sameHead = rec.headCommit ? sameCommit(rec.headCommit, now) : unchangedSince(rec, pr);
+  // Revoking an approval moves neither the head nor updated_on, so a pass is held once fewer approvals remain than it
+  // counted. A reviewer swapped for another keeps the count and is not caught.
+  const approvalsLost = sameHead && rec.allowed === true && Number.isFinite(rec.facts?.approvalsByOthers) && summarize(pr, []).approvalsByOthers < rec.facts.approvalsByOthers;
+  const matches = sameHead && !approvalsLost;
   const basis = rec.headCommit ? "commit" : rec.prUpdatedOn ? "updated_on" : rec.startedAt ? "start-time" : "finish-time";
   const head = { verdictFor: rec.headCommit || null, now, matches, basis };
   if (matches) return { ...rec, head };
   const why = !pr
     ? "the pull request could not be read to confirm which commit this verdict is for"
-    : rec.headCommit
-      ? `this verdict was for commit ${rec.headCommit}; the pull request is now at ${now}`
-      : "this verdict was stored before verdicts named their commit, and the pull request has changed since";
+    : approvalsLost
+      ? "an approval this pass counted has since been withdrawn"
+      : rec.headCommit
+        ? `this verdict was for commit ${rec.headCommit}; the pull request is now at ${now}`
+        : "this verdict was stored before verdicts named their commit, and the pull request has changed since";
   return {
     ...rec,
     allowed: false,
@@ -347,7 +391,7 @@ function unblockHint(rule) {
     case "§4.1":
       return "Put the Jira key in the branch name or title and move the work item to an allowed status, or adjust jira_allowed_statuses in MERGE-POLICY.md.";
     case "§5.1":
-      return "The pull request moved since this verdict. Evaluate it now for a fresh answer; the merge check stores a new one on the next push, approval or merge.";
+      return "The gate could not confirm this verdict for the current pull request. Evaluate it now for a fresh answer; the merge check stores a new one on the next push, approval or merge.";
     default:
       return "See MERGE-POLICY.md on the destination branch.";
   }
@@ -470,15 +514,19 @@ export async function verdictFeed(request) {
   const jiraKey = first(q.jira);
   if (jiraKey) {
     if (!/^[A-Z][A-Z0-9]{1,9}-\d+$/.test(String(jiraKey).toUpperCase())) return json(400, { error: "jira must be a work item key like KAN-3" });
-    const all = await pullRequestsForJira(jiraKey);
-    const cache = new Map();
-    const pullRequests = [];
-    for (const rec of all.pullRequests) {
-      if (!(await servable(rec.workspace, rec.repo, cache))) continue;
-      const pr = await getPullRequest(encodeURIComponent(rec.workspace), encodeURIComponent(rec.repo), rec.prId).catch(() => null);
-      pullRequests.push(bindToHead(rec, pr));
+    try {
+      const all = await pullRequestsForJira(jiraKey);
+      const cache = new Map();
+      const pullRequests = [];
+      for (const rec of all.pullRequests) {
+        if (!(await servable(rec.workspace, rec.repo, cache))) continue;
+        const pr = await getPullRequest(encodeURIComponent(rec.workspace), encodeURIComponent(rec.repo), rec.prId).catch(() => null);
+        pullRequests.push(bindToHead(rec, pr));
+      }
+      return json(200, publicJiraView(all.key, pullRequests));
+    } catch (e) {
+      return json(502, { error: String(e.message || e) });
     }
-    return json(200, publicJiraView(all.key, pullRequests));
   }
   const workspace = first(q.workspace);
   const repository = first(q.repository);

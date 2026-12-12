@@ -32,7 +32,7 @@ render signed out. The verdict itself is readable without signing in, as JSON fr
 `requirements.txt` diff copied from the public API on 2026-12-06) against a copy of that policy file and checks the rules
 each one breaks. A new commit on #2 or #4 triggers a re-evaluation on the new head; the stored verdict is updated when
 that run's write succeeds. Newly stored verdicts carry the commit they judged (`headCommit` in the feed, from
-2026-12-12); if the head has moved past it and the check has not run yet, the feed, the agent and the card answer
+2026-12-12); if the head has moved past it and the check has not run yet, the feed, the agent's last-verdict action and the card answer
 `held · §5.1` instead of the old verdict. Older records have no commit; the feed says how they were matched in
 `head.basis`, the card labels the oldest ones (matched by check time), and none of them releases a merge. The demo
 video is on [YouTube](https://youtu.be/KTduOmG2KX0).
@@ -47,9 +47,9 @@ video is on [YouTube](https://youtu.be/KTduOmG2KX0).
 | §3.5 | Drafts are held while `block_drafts` is on | on |
 | §3.6 | A human approval is an *Approved* review from someone other than the author | 1 required to release §2.1/§2.2 |
 | §4.1 | A Jira work item key (`KAN-12`) in the branch name or title | optional (`jira_required: false`) |
-| §5.1 | Held when the gate cannot decide for the current head: an error, or a stored verdict for an older commit | always |
+| §5.1 | Held when the gate cannot decide for the current head: an error, a stored verdict for an older commit, or a stored pass that lost an approval it counted | always |
 
-Verdicts include the evaluated rule IDs and the policy source. Long merge-check messages may be truncated.
+Stored policy verdicts include the evaluated rule IDs and the policy source. Long merge-check messages may be truncated.
 
 ## Install in five minutes
 
@@ -123,7 +123,7 @@ repository or a pull request.
 
 ```bash
 npm install
-npm test                 # node --test, 97 tests, no network
+npm test                 # node --test, 104 tests, no network
 forge lint
 forge deploy -e development
 forge install --product bitbucket --site bitbucket.org/<workspace> -e development
@@ -172,5 +172,9 @@ judge sees in the demo to the tests that pin it.
 - Verdicts moved from plain storage to an entity with a revision. During the deploy that switches them, an
   evaluation still running on the previous version can write a newer plain record after the new version has
   already read the old one, and the older verdict is kept until the next check of that pull request.
+- The merge check re-reads the pull request before writing a verdict, and once more after storing a pass. Bitbucket
+  reads and Forge storage writes are separate operations, so a push or review change can still land after the last
+  read. Readers hold a stored pass whose head commit changed or that has fewer approvals than it counted; a reviewer
+  swapped for another, or a change to title or draft state, is caught only by the next check.
 
 MIT License.

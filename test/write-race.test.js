@@ -4,9 +4,10 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 
 // Forge KVS custom entity with hooks: `hooks.get` runs before an entity read, `hooks.write` before each create or
-// conditional replace (one call each, then cleared), so a test can fail a call or change the world mid-check.
+// conditional replace, `hooks.set` before a plain KVS write (the repo uuid map) (one call each, then cleared), so a
+// test can fail a call or change the world mid-check.
 const rows = new Map();
-const hooks = { get: null, write: null };
+const hooks = { get: null, write: null, set: null };
 const once = async (name) => {
   const h = hooks[name];
   hooks[name] = null;
@@ -16,7 +17,9 @@ mock.module("@forge/kvs", {
   namedExports: {
     kvs: {
       get: async () => undefined,
-      set: async () => {},
+      set: async () => {
+        await once("set");
+      },
       entity: () => ({
         get: async (k) => {
           await once("get");
@@ -68,7 +71,7 @@ mock.module("../src/bitbucket.js", {
     },
   },
 });
-const { run, readVerdict, verdictKey } = await import("../src/index.js");
+const { run, readVerdict, verdictKey, currentVerdict } = await import("../src/index.js");
 
 const UPD = "2026-12-12T15:00:00Z";
 const pr = (head, approved, updated = UPD) => ({
@@ -84,7 +87,7 @@ const event = { workspace: { uuid: "{ws}" }, repository: { uuid: "{repo}" }, pul
 const KEY = verdictKey("acme/shop", 7);
 const tick = () => new Promise((r) => setTimeout(r, 5));
 const too429 = () => { throw Object.assign(new Error("429 TOO_MANY_REQUESTS"), { status: 429 }); };
-const reset = (p) => { rows.clear(); hooks.get = hooks.write = null; state.holdDiff = null; state.reread = null; state.reads = 0; state.pr = p; };
+const reset = (p) => { rows.clear(); hooks.get = hooks.write = hooks.set = null; state.holdDiff = null; state.reread = null; state.reads = 0; state.pr = p; };
 
 test("r5: a 429 on the write, and the head moves to an unapproved commit meanwhile: held, no pass stored", async () => {
   reset(pr(A, true));
@@ -103,7 +106,10 @@ test("r5: a 429 on the write, and the approval is revoked meanwhile (same head, 
   assert.notEqual(rows.get(KEY)?.record.allowed, true);
 });
 
-test("r5: a stored held is never overwritten by a pass whose write lost the race to it", async () => {
+// On the pre-r5 code this one failed only when both checks read within the same millisecond; the clock is frozen so
+// it always does. The next test is the same race on a running clock.
+test("r5: a stored held is never overwritten by a pass whose write lost the race to it (frozen clock)", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T10:00:01.001Z") });
   reset(pr(A, true));
   let other;
   // Between this check's confirmation and its write, the approval is revoked and a second check stores held.
@@ -117,6 +123,28 @@ test("r5: a stored held is never overwritten by a pass whose write lost the race
   const row = rows.get(KEY);
   assert.equal(row.rev, 1);
   assert.equal(row.record.allowed, false);
+});
+
+test("r5: unapproved, approved, revoked on a running clock: the held written first stays", async () => {
+  reset(pr(A, false));
+  const heldCheck = later();
+  state.holdDiff = heldCheck;
+  const h = run(event);
+  await tick();
+  state.pr = pr(A, true);
+  const passWrite = later();
+  hooks.write = () => passWrite.p;
+  const p = run(event);
+  await tick();
+  state.pr = pr(A, false);
+  heldCheck.release();
+  const held = await h;
+  passWrite.release();
+  const pass = await p;
+  assert.equal(held.success, false, held.message);
+  assert.equal(pass.success, false, pass.message);
+  assert.equal(rows.get(KEY).rev, 1);
+  assert.equal(rows.get(KEY).record.allowed, false);
 });
 
 test("r5: an older check finds a newer pass stored for A while the head is now B: it re-reads and holds", async () => {
@@ -147,6 +175,9 @@ test("r5: the same, with the approval revoked on the same head instead of a push
   hold.release();
   const o = await older;
   assert.equal(o.success, false, o.message);
+  // The newer check's pass stays in storage; readers see it held because the approval it counted is gone.
+  assert.equal(rows.get(KEY).record.allowed, true);
+  assert.equal((await currentVerdict("acme", "shop", 7)).allowed, false);
 });
 
 test("r5: the store cannot be read and the pull request moved: the check re-reads it and holds", async () => {
@@ -156,6 +187,7 @@ test("r5: the store cannot be read and the pull request moved: the check re-read
   assert.equal(r.success, false, r.message);
   assert.match(r.message, /§5\.1/);
   assert.ok(state.reads >= 2, `pull request reads: ${state.reads}`);
+  assert.equal(rows.get(KEY), undefined);
 });
 
 test("r5: the store cannot be read but the pull request is unchanged: the gate still answers pass", async () => {
@@ -163,6 +195,7 @@ test("r5: the store cannot be read but the pull request is unchanged: the gate s
   hooks.get = async () => { throw new Error("KVS GET failed"); };
   const r = await run(event);
   assert.equal(r.success, true, r.message);
+  assert.equal(rows.get(KEY), undefined);
 });
 
 test("r5: a re-read that cannot be parsed, or names no commit, never releases a pass", async () => {
@@ -196,4 +229,90 @@ test("r5: two checks of one unchanged snapshot race to create the record: both p
   assert.equal(other.success, true, other.message);
   assert.equal(r.success, true, r.message);
   assert.equal(rows.get(KEY).record.allowed, true);
+});
+
+// Review r6 (2026-12-12): the write itself succeeds, but the pull request changed between the last confirmation and
+// the end of the check. Nothing fails or retries, so only a confirmation after the write can see it.
+
+const heldNow = async () => {
+  const v = await currentVerdict("acme", "shop", 7);
+  assert.equal(v.allowed, false, JSON.stringify(v.reasons));
+  return v;
+};
+
+test("r6: approval revoked while the first verdict is being created: held, and the stored pass is withdrawn", async () => {
+  reset(pr(A, true));
+  hooks.write = async () => { state.pr = pr(A, false); };
+  const r = await run(event);
+  assert.equal(r.success, false, r.message);
+  assert.match(r.message, /§5\.1/);
+  assert.equal(rows.get(KEY).record.allowed, false);
+  await heldNow();
+});
+
+test("r6: approval revoked while a stored held is being replaced by a pass: held, the pass is withdrawn", async () => {
+  reset(pr(A, false));
+  assert.equal((await run(event)).success, false);
+  state.pr = pr(A, true);
+  hooks.write = async () => { state.pr = pr(A, false); };
+  const r = await run(event);
+  assert.equal(r.success, false, r.message);
+  assert.equal(rows.get(KEY).record.allowed, false);
+  await heldNow();
+});
+
+test("r6: the head moves while the verdict is being created or replaced: held both times", async () => {
+  reset(pr(A, true));
+  hooks.write = async () => { state.pr = pr(B, false, "2026-12-12T15:00:05Z"); };
+  let r = await run(event);
+  assert.equal(r.success, false, r.message);
+  assert.match((await heldNow()).rules.join(), /§5\.1/);
+
+  reset(pr(A, false));
+  await run(event);
+  state.pr = pr(A, true);
+  hooks.write = async () => { state.pr = pr(B, false, "2026-12-12T15:00:05Z"); };
+  r = await run(event);
+  assert.equal(r.success, false, r.message);
+  await heldNow();
+});
+
+test("r6: an old check paused after its write while a new check stores held does not answer pass", async () => {
+  reset(pr(A, true));
+  let other;
+  hooks.set = async () => {
+    state.pr = pr(A, false);
+    other = await run(event);
+  };
+  const r = await run(event);
+  assert.equal(other.success, false, other.message);
+  assert.equal(r.success, false, r.message);
+  const row = rows.get(KEY);
+  assert.equal(row.rev, 2);
+  assert.deepEqual(row.record.violated, ["§2.1"]);
+});
+
+test("r6: a pass whose last confirmation crossed a revoke is not served as the current verdict", async () => {
+  reset(pr(A, true));
+  // The last read answers with the approved pull request; the revoke lands right after it was sent.
+  hooks.set = async () => {
+    state.reread = () => {
+      const seen = structuredClone(state.pr);
+      state.pr = pr(A, false);
+      return seen;
+    };
+  };
+  // The open window: this check cannot see the revoke and answers pass. Readers do not take it as current.
+  assert.equal((await run(event)).success, true);
+  const v = await heldNow();
+  assert.deepEqual(v.rules, ["§5.1"]);
+  assert.equal(v.staleVerdict.allowed, true);
+});
+
+test("r6: nothing moved after the write: pass, stored once, still current", async () => {
+  reset(pr(A, true));
+  const r = await run(event);
+  assert.equal(r.success, true, r.message);
+  assert.equal(rows.get(KEY).rev, 1);
+  assert.equal((await currentVerdict("acme", "shop", 7)).allowed, true);
 });

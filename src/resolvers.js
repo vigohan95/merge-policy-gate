@@ -42,7 +42,7 @@ function unblockHint(rule) {
     case "§3.4": return "Split the pull request so each part stays under the size limits, or raise the limits in MERGE-POLICY.md on the destination branch.";
     case "§3.5": return "Mark the pull request as ready for review (not a draft).";
     case "§4.1": return "Put the Jira key in the branch name or title, or adjust jira_required in MERGE-POLICY.md.";
-    case "§5.1": return "The pull request moved since this verdict. Re-evaluate for a fresh answer; the merge check stores a new one on the next push, approval or merge.";
+    case "§5.1": return "The gate could not confirm this verdict for the current pull request. Re-evaluate for a fresh answer; the merge check stores a new one on the next push, approval or merge.";
     default: return "See MERGE-POLICY.md on the destination branch.";
   }
 }
