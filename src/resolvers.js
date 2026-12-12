@@ -3,7 +3,7 @@
 import { makeResolver } from "@forge/resolver";
 import api, { route } from "@forge/api";
 import { kvs } from "@forge/kvs";
-import { evaluatePR, policyTemplateText, readVerdict, verdictKey } from "./index.js";
+import { currentVerdict, evaluatePR, policyTemplateText } from "./index.js";
 import { RULES, parsePolicy } from "./policy.js";
 
 
@@ -42,6 +42,7 @@ function unblockHint(rule) {
     case "§3.4": return "Split the pull request so each part stays under the size limits, or raise the limits in MERGE-POLICY.md on the destination branch.";
     case "§3.5": return "Mark the pull request as ready for review (not a draft).";
     case "§4.1": return "Put the Jira key in the branch name or title, or adjust jira_required in MERGE-POLICY.md.";
+    case "§5.1": return "The pull request moved since this verdict. Re-evaluate for a fresh answer; the merge check stores a new one on the next push, approval or merge.";
     default: return "See MERGE-POLICY.md on the destination branch.";
   }
 }
@@ -63,7 +64,7 @@ const definitions = {
   const { repoUuid, prId } = payload;
   const repo = await resolveRepo(repoUuid, payload.workspace, payload.repo);
   if (!repo) return { state: "unknown-repo" };
-  const rec = await readVerdict(verdictKey(repo.fullName, prId)).catch(() => null);
+  const rec = await currentVerdict(repo.workspace, repo.repo, prId).catch(() => null);
   return { state: rec ? "stored" : "none", repo, record: shape(rec) };
   },
 

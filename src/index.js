@@ -58,6 +58,9 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
     // Which snapshot of the pull request this verdict is about, so a slower check of an older snapshot (say,
     // before the title moved it from ABC-1 to ABC-2) cannot overwrite a newer one when it finishes last.
     prUpdatedOn: pr.updated_on || null,
+    // The commit judged. A stored verdict only stands for the pull request while its head is still this commit.
+    headCommit: facts.sourceCommit || null,
+    baseCommit: facts.destinationCommit || null,
     startedAt,
     readAt,
   };
@@ -168,7 +171,7 @@ export async function run(event) {
     const r = await evaluatePR(workspace, repo, prId);
     // This check's verdict lost to a newer one (or the pull request changed under it): answer with what is stored,
     // so Bitbucket never gets a pass the gate itself refused to record.
-    if (r.stale) return staleAnswer(r.current, r.decision, r.message);
+    if (r.stale) return staleAnswer(r.current, r.decision, r.message, r.facts.sourceCommit);
     return { success: r.decision.allowed, message: trim(r.message) };
   } catch (e) {
     // A failed check is treated as a block by Bitbucket; say why instead of failing silently.
@@ -179,12 +182,66 @@ export async function run(event) {
 
 // A stale check passes only if both it and the stored verdict pass: the stored one may be older than what this check
 // saw (the pull request changed under it), so it can hold a pass back but never lift a hold.
-export function staleAnswer(current, own, ownMessage) {
+export function staleAnswer(current, own, ownMessage, ownHead) {
   if (own && !own.allowed) return { success: false, message: trim(ownMessage) };
-  if (current && Array.isArray(current.reasons) && Array.isArray(current.rules)) {
+  const otherCommit = current?.headCommit && ownHead && !sameCommit(current.headCommit, ownHead);
+  if (!otherCommit && current && Array.isArray(current.reasons) && Array.isArray(current.rules)) {
     return { success: current.allowed === true, message: trim(verdictMessage(current, current.policySource || "stored")) };
   }
   return { success: false, message: "Merge Policy Gate: held · the pull request changed while it was being checked; run the check again. rules=[§5.1]" };
+}
+
+// Bitbucket's pull request API gives 12-character hashes; other callers may hold the full 40.
+function sameCommit(a, b) {
+  const x = String(a || "").toLowerCase();
+  const y = String(b || "").toLowerCase();
+  return x.length >= 7 && y.length >= 7 && (x.startsWith(y) || y.startsWith(x));
+}
+
+/**
+ * A stored verdict checked against the pull request as it is now. If the head is still the commit the verdict
+ * judged, it is returned with head.matches. Otherwise it is held on §5.1 and the old verdict is kept aside in
+ * staleVerdict, so no reader can take a pass for an older commit as the current answer. Records stored before
+ * headCommit existed stand only while updated_on is unchanged.
+ */
+export function bindToHead(rec, pr) {
+  if (!rec) return rec;
+  const now = pr?.source?.commit?.hash || null;
+  const matches = rec.headCommit ? sameCommit(rec.headCommit, now) : unchangedSince(rec, pr);
+  const head = { verdictFor: rec.headCommit || null, now, matches };
+  if (matches) return { ...rec, head };
+  const why = !pr
+    ? "the pull request could not be read to confirm which commit this verdict is for"
+    : rec.headCommit
+      ? `this verdict was for commit ${rec.headCommit}; the pull request is now at ${now}`
+      : "this verdict was stored before verdicts named their commit, and the pull request has changed since";
+  return {
+    ...rec,
+    allowed: false,
+    violated: ["§5.1"],
+    satisfied: [],
+    rules: ["§5.1"],
+    reasons: [`§5.1 ${why}. Run the check again.`],
+    head,
+    staleVerdict: { allowed: rec.allowed, rules: rec.rules, violated: rec.violated, evaluatedAt: rec.evaluatedAt },
+  };
+}
+
+// Records older than headCommit: the snapshot they name is still the current one, or (oldest, no prUpdatedOn) the
+// pull request has not changed since the check started, or since it finished when the start was not recorded.
+function unchangedSince(rec, pr) {
+  if (!pr?.updated_on) return false;
+  if (rec.prUpdatedOn) return rec.prUpdatedOn === pr.updated_on;
+  const at = Date.parse(rec.startedAt || rec.evaluatedAt || "");
+  return Number.isFinite(at) && at > Date.parse(pr.updated_on);
+}
+
+/** The stored verdict for a pull request, bound to its current head (see bindToHead), or null. */
+export async function currentVerdict(workspace, repo, prId) {
+  const rec = await readVerdict(slugKey(workspace, repo, prId));
+  if (!rec) return null;
+  const pr = await getPullRequest(encodeURIComponent(decodeURIComponent(String(workspace))), encodeURIComponent(decodeURIComponent(String(repo))), prId).catch(() => null);
+  return bindToHead(rec, pr);
 }
 
 /** True when a fresh read of the pull request still shows what the verdict was based on. */
@@ -227,7 +284,7 @@ export async function evaluatePullRequest(payload) {
 /** Action: the last stored verdict (what the merge check decided most recently). */
 export async function lastVerdict(payload) {
   const { workspace, repository, pullRequestId } = payload;
-  const rec = await readVerdict(slugKey(workspace, repository, pullRequestId));
+  const rec = await currentVerdict(workspace, repository, pullRequestId);
   if (!rec) return `No stored verdict for ${workspace}/${repository}#${pullRequestId}. Ask me to evaluate it now.`;
   return rec;
 }
@@ -262,6 +319,8 @@ function unblockHint(rule) {
       return "Mark the pull request as ready for review (not a draft).";
     case "§4.1":
       return "Put the Jira key in the branch name or title and move the work item to an allowed status, or adjust jira_allowed_statuses in MERGE-POLICY.md.";
+    case "§5.1":
+      return "The pull request moved since this verdict. Evaluate it now for a fresh answer; the merge check stores a new one on the next push, approval or merge.";
     default:
       return "See MERGE-POLICY.md on the destination branch.";
   }
@@ -299,7 +358,7 @@ jira_required: false
 }
 
 // ---- 4. web trigger: verdict feed for the Jira-side explainer app --------------------------
-// GET ?workspace=..&repository=..&pr=..[&live=1][&jiraStatus=..]  -> stored verdict, or a fresh evaluation with live=1
+// GET ?workspace=..&repository=..&pr=..[&live=1][&jiraStatus=..]  -> stored verdict (held on §5.1 once the head moved past it), or a fresh evaluation with live=1
 // GET ?jira=KAN-3                                                 -> evaluated pull requests of that work item
 // The feed is not authenticated, so it only ever answers about repositories named in the FEED_PUBLIC_REPOS
 // environment variable ("workspace/repo,..."; empty means none) that Bitbucket reports as public at the time of the
@@ -390,7 +449,11 @@ export async function verdictFeed(request) {
     const all = await pullRequestsForJira(jiraKey);
     const cache = new Map();
     const pullRequests = [];
-    for (const pr of all.pullRequests) if (await servable(pr.workspace, pr.repo, cache)) pullRequests.push(pr);
+    for (const rec of all.pullRequests) {
+      if (!(await servable(rec.workspace, rec.repo, cache))) continue;
+      const pr = await getPullRequest(encodeURIComponent(rec.workspace), encodeURIComponent(rec.repo), rec.prId).catch(() => null);
+      pullRequests.push(bindToHead(rec, pr));
+    }
     return json(200, publicJiraView(all.key, pullRequests));
   }
   const workspace = first(q.workspace);
@@ -406,7 +469,7 @@ export async function verdictFeed(request) {
       const { record } = await evaluatePR(encodeURIComponent(workspace), encodeURIComponent(repository), prId, { jiraStatus: first(q.jiraStatus), live: true });
       return json(200, record);
     }
-    const rec = await readVerdict(slugKey(workspace, repository, prId));
+    const rec = await currentVerdict(workspace, repository, prId);
     return rec ? json(200, rec) : json(404, { error: "no stored verdict; call with live=1 to evaluate now" });
   } catch (e) {
     return json(502, { error: String(e.message || e) });
