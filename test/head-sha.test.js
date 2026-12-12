@@ -187,3 +187,18 @@ test("head sha: only hex hashes of at least 12 characters are compared", () => {
   const rec2 = { ...rec, headCommit: "zzzzzzzzzzzz" };
   assert.equal(bindToHead(rec2, pr("zzzzzzzzzzzz")).head.matches, false);
 });
+
+test("r7: a participant list in an unexpected shape holds a stored pass on §5.1 in every reader, never an error", async () => {
+  reset();
+  state.pr = pr("aaaaaaaaaaaa");
+  await run(event);
+  state.pr = { ...pr("aaaaaaaaaaaa"), participants: {} };
+  const one = await feed({ workspace: "acme", repository: "shop", pr: "7" });
+  assert.equal(one.status, 200);
+  assert.deepEqual(one.body.rules, ["§5.1"]);
+  assert.match(one.body.reasons[0], /approvals/);
+  const last = await lastVerdict({ workspace: "acme", repository: "shop", pullRequestId: 7 });
+  assert.equal(last.allowed, false);
+  const { body } = await feed({ jira: "KAN-9" });
+  assert.equal(body.pullRequests[0].allowed, false);
+});
