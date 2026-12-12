@@ -52,11 +52,7 @@ export function summarize(pr, diffstat) {
     if (path) changedFiles.push(path);
     changedLines += (entry.lines_added || 0) + (entry.lines_removed || 0);
   }
-  const authorId = pr.author?.uuid || pr.author?.account_id;
-  const approvalsByOthers = (pr.participants || []).filter((p) => {
-    const id = p.user?.uuid || p.user?.account_id;
-    return p.approved && id && id !== authorId;
-  }).length;
+  const approvalsByOthers = countApprovalsByOthers(pr);
   return {
     changedFiles,
     changedLines,
@@ -69,4 +65,21 @@ export function summarize(pr, diffstat) {
     state: pr.state,
     updatedOn: pr.updated_on || null,
   };
+}
+
+const ID_FIELDS = ["uuid", "account_id"];
+
+// An approval counts only if it is literally true and its user shares an id field with the author that differs:
+// with no common field to compare, it could be the author's own. Each user counts once.
+function countApprovalsByOthers(pr) {
+  const participants = pr.participants ?? [];
+  if (!Array.isArray(participants)) throw new Error("Bitbucket returned pull request participants in an unexpected shape");
+  const seen = new Set();
+  for (const p of participants) {
+    if (p?.approved !== true || !p.user) continue;
+    const shared = ID_FIELDS.filter((f) => p.user[f] && pr.author?.[f]);
+    if (!shared.length || shared.some((f) => p.user[f] === pr.author[f])) continue;
+    seen.add(`${shared[0]}:${p.user[shared[0]]}`);
+  }
+  return seen.size;
 }
