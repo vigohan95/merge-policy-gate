@@ -348,3 +348,14 @@ test("r7: an approval revoked while a pass is stored and the take-back write get
   assert.equal(row.record.allowed, false);
   assert.deepEqual(row.record.violated, ["§5.1"]);
 });
+
+test("r7: the last confirmation read gets a 429: held, and the stored hold does not claim the pull request changed", async () => {
+  reset(pr(A, true));
+  hooks.set = async () => { state.reread = too429; };
+  const r = await run(event);
+  assert.equal(r.success, false, r.message);
+  const rec = rows.get(KEY).record;
+  assert.deepEqual(rec.violated, ["§5.1"]);
+  assert.match(rec.reasons[0], /could not confirm/);
+  assert.doesNotMatch(rec.reasons[0], /changed/);
+});

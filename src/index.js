@@ -134,7 +134,7 @@ async function withdraw(store, record) {
     violated: ["§5.1"],
     satisfied: [],
     rules: ["§5.1"],
-    reasons: ["§5.1 the pull request changed while this pass was being stored. Run the check again."],
+    reasons: ["§5.1 the gate could not confirm the pull request was unchanged after this pass was stored. Run the check again."],
     staleVerdict: { allowed: record.allowed, rules: record.rules, violated: record.violated, evaluatedAt: record.evaluatedAt },
   };
   // One retry on a 429, still conditional on this check's own revision; a failed condition means a newer verdict is there.
@@ -265,7 +265,7 @@ export function staleAnswer(current, own, ownMessage, ownHead) {
   if (sameHead && Array.isArray(current.reasons) && Array.isArray(current.rules)) {
     return { success: current.allowed === true, message: trim(verdictMessage(current, current.policySource || "stored")) };
   }
-  return { success: false, message: "Merge Policy Gate: held · the pull request changed while it was being checked; run the check again. rules=[§5.1]" };
+  return { success: false, message: "Merge Policy Gate: held · could not confirm the pull request was unchanged while it was being checked; run the check again. rules=[§5.1]" };
 }
 
 // Bitbucket's pull request API gives 12-character hashes; other callers may hold the full 40.
