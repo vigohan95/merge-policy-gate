@@ -47,7 +47,7 @@ video is on [YouTube](https://youtu.be/KTduOmG2KX0).
 | §3.5 | Drafts are held while `block_drafts` is on | on |
 | §3.6 | A human approval is an *Approved* review from someone other than the author | 1 required to release §2.1/§2.2 |
 | §4.1 | A Jira work item key (`KAN-12`) in the branch name or title | optional (`jira_required: false`) |
-| §5.1 | Held when the gate cannot decide for the current head: an error, a stored verdict for an older commit, or a stored pass that lost an approval it counted | always |
+| §5.1 | Held when the gate cannot decide for the current head: an error, a stored verdict for an older commit, or a stored pass on a pull request that now has fewer non-author approvals than it recorded or has become a draft | always |
 
 Stored policy verdicts include the evaluated rule IDs and the policy source. Long merge-check messages may be truncated.
 
@@ -123,7 +123,7 @@ repository or a pull request.
 
 ```bash
 npm install
-npm test                 # node --test, 104 tests, no network
+npm test                 # node --test, 115 tests, no network
 forge lint
 forge deploy -e development
 forge install --product bitbucket --site bitbucket.org/<workspace> -e development
@@ -174,7 +174,9 @@ judge sees in the demo to the tests that pin it.
   already read the old one, and the older verdict is kept until the next check of that pull request.
 - The merge check re-reads the pull request before writing a verdict, and once more after storing a pass. Bitbucket
   reads and Forge storage writes are separate operations, so a push or review change can still land after the last
-  read. Readers hold a stored pass whose head commit changed or that has fewer approvals than it counted; a reviewer
-  swapped for another, or a change to title or draft state, is caught only by the next check.
+  read. Stored-verdict readers compare the recorded head commit, the non-author approval count and draft state when
+  the record has them. They cannot tell a reviewer swapped for another at the same count. Re-evaluate to check the
+  current title and destination commit. If the take-back write fails twice, the original pass stays in storage; the
+  merge check itself still answers held.
 
 MIT License.
