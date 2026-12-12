@@ -68,7 +68,9 @@ function App() {
           </Text>
           <Text>policy={rec.policySource} · evaluated {new Date(rec.evaluatedAt).toLocaleString()}{data.state === "fresh" ? " (just now, shown only; the stored verdict is the merge check's)" : ""}</Text>
         </>
-      ) : (
+      ) : data.state === "read-error" ? (
+        <Text>Could not read the stored verdict: {data.error}. Re-evaluate for a fresh answer.</Text>
+      ) : data.state === "error" ? null : (
         <Text>No verdict stored yet for this pull request. Push a commit, or evaluate it now.</Text>
       )}
       {data.state === "error" ? <Text>Could not evaluate: {data.error}</Text> : null}

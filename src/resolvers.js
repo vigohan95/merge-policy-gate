@@ -64,8 +64,12 @@ const definitions = {
   const { repoUuid, prId } = payload;
   const repo = await resolveRepo(repoUuid, payload.workspace, payload.repo);
   if (!repo) return { state: "unknown-repo" };
-  const rec = await currentVerdict(repo.workspace, repo.repo, prId).catch(() => null);
-  return { state: rec ? "stored" : "none", repo, record: shape(rec) };
+  try {
+    const rec = await currentVerdict(repo.workspace, repo.repo, prId);
+    return { state: rec ? "stored" : "none", repo, record: shape(rec) };
+  } catch (e) {
+    return { state: "read-error", repo, error: String(e.message || e) };
+  }
   },
 
   async evaluateNow({ payload }) {
