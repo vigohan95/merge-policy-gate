@@ -316,3 +316,21 @@ test("r6: nothing moved after the write: pass, stored once, still current", asyn
   assert.equal(rows.get(KEY).rev, 1);
   assert.equal((await currentVerdict("acme", "shop", 7)).allowed, true);
 });
+
+// Review r7 (2026-12-12): the take-back write can fail too, so readers must not rely on it.
+
+const always429 = async () => { hooks.write = always429; too429(); };
+
+test("r7: the pull request turns draft while a pass is stored and every take-back write gets a 429: readers hold it", async () => {
+  reset(pr(A, true));
+  hooks.set = async () => {
+    state.pr = { ...pr(A, true, "2026-12-12T15:00:09Z"), draft: true };
+    hooks.write = always429;
+  };
+  const r = await run(event);
+  assert.equal(r.success, false, r.message);
+  assert.equal(rows.get(KEY).record.allowed, true);
+  const v = await heldNow();
+  assert.deepEqual(v.rules, ["§5.1"]);
+  assert.match(v.reasons[0], /draft/);
+});

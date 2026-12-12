@@ -273,7 +273,9 @@ export function bindToHead(rec, pr) {
   // Revoking an approval moves neither the head nor updated_on, so a pass is held once fewer approvals remain than it
   // counted. A reviewer swapped for another keeps the count and is not caught.
   const approvalsLost = sameHead && rec.allowed === true && Number.isFinite(rec.facts?.approvalsByOthers) && summarize(pr, []).approvalsByOthers < rec.facts.approvalsByOthers;
-  const matches = sameHead && !approvalsLost;
+  // Turning a pull request into a draft moves neither the head nor the approvals, and a take-back write can fail.
+  const nowDraft = sameHead && rec.allowed === true && rec.facts?.draft === false && pr?.draft === true;
+  const matches = sameHead && !approvalsLost && !nowDraft;
   const basis = rec.headCommit ? "commit" : rec.prUpdatedOn ? "updated_on" : rec.startedAt ? "start-time" : "finish-time";
   const head = { verdictFor: rec.headCommit || null, now, matches, basis };
   if (matches) return { ...rec, head };
@@ -281,7 +283,9 @@ export function bindToHead(rec, pr) {
     ? "the pull request could not be read to confirm which commit this verdict is for"
     : approvalsLost
       ? "an approval this pass counted has since been withdrawn"
-      : rec.headCommit
+      : nowDraft
+        ? "the pull request has been turned into a draft since this pass"
+        : rec.headCommit
         ? `this verdict was for commit ${rec.headCommit}; the pull request is now at ${now}`
         : "this verdict was stored before verdicts named their commit, and the pull request has changed since";
   return {
