@@ -31,7 +31,8 @@ render signed out. The verdict itself is readable without signing in, as JSON fr
 [test/demo-prs.test.js](test/demo-prs.test.js) replays these four pull requests offline (files, line counts and the
 `requirements.txt` diff copied from the public API on 2026-12-06) against a copy of that policy file and checks the rules
 each one breaks. A new commit on #2 or #4 triggers a re-evaluation on the new head; the stored verdict is updated when
-that run's write succeeds. The demo video is on [YouTube](https://youtu.be/KTduOmG2KX0).
+that run's write succeeds. Each stored verdict names the commit it judged (`headCommit` in the feed); if the head has
+moved and the check has not run yet, the feed, the agent and the card answer `held · §5.1` instead of the old verdict. The demo video is on [YouTube](https://youtu.be/KTduOmG2KX0).
 
 ## What the gate checks
 
@@ -43,6 +44,7 @@ that run's write succeeds. The demo video is on [YouTube](https://youtu.be/KTduO
 | §3.5 | Drafts are held while `block_drafts` is on | on |
 | §3.6 | A human approval is an *Approved* review from someone other than the author | 1 required to release §2.1/§2.2 |
 | §4.1 | A Jira work item key (`KAN-12`) in the branch name or title | optional (`jira_required: false`) |
+| §5.1 | Held when the gate cannot decide for the current head: an error, or a stored verdict for an older commit | always |
 
 Every verdict ends with `rules=[…]`, the list of rules that were evaluated, and names the policy source.
 
@@ -118,7 +120,7 @@ repository or a pull request.
 
 ```bash
 npm install
-npm test                 # node --test, pure evaluator tests
+npm test                 # node --test, 82 tests, no network
 forge lint
 forge deploy -e development
 forge install --product bitbucket --site bitbucket.org/<workspace> -e development
@@ -126,7 +128,8 @@ forge webtrigger create -e development -f verdict-feed
 ```
 
 `src/policy.js` is the evaluator (no Forge imports; unit-tested). `src/bitbucket.js` wraps the three REST calls.
-`src/index.js` wires the merge check, the actions and the web trigger.
+`src/index.js` wires the merge check, the actions and the web trigger. [docs/TESTS.md](docs/TESTS.md) maps what a
+judge sees in the demo to the tests that pin it.
 
 ## Limits, honestly
 
