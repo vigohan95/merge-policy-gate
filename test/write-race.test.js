@@ -334,3 +334,17 @@ test("r7: the pull request turns draft while a pass is stored and every take-bac
   assert.deepEqual(v.rules, ["§5.1"]);
   assert.match(v.reasons[0], /draft/);
 });
+
+test("r7: an approval revoked while a pass is stored and the take-back write gets one 429: retried, the stored record is held", async () => {
+  reset(pr(A, true));
+  hooks.set = async () => {
+    state.pr = pr(A, false);
+    hooks.write = async () => too429();
+  };
+  const r = await run(event);
+  assert.equal(r.success, false, r.message);
+  const row = rows.get(KEY);
+  assert.equal(row.rev, 2);
+  assert.equal(row.record.allowed, false);
+  assert.deepEqual(row.record.violated, ["§5.1"]);
+});

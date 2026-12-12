@@ -137,7 +137,25 @@ async function withdraw(store, record) {
     reasons: ["§5.1 the pull request changed while this pass was being stored. Run the check again."],
     staleVerdict: { allowed: record.allowed, rules: record.rules, violated: record.violated, evaluatedAt: record.evaluatedAt },
   };
-  await store.replace({ rev: store.wrote + 1, order: verdictOrder(held), record: held }, store.wrote).catch((e) => console.error("verdict withdraw failed", e));
+  // One retry on a 429, still conditional on this check's own revision; a failed condition means a newer verdict is there.
+  const rev = store.wrote;
+  const row = { rev: rev + 1, order: verdictOrder(held), record: held };
+  for (let i = 0; i < 2; i++) {
+    try {
+      return await store.replace(row, rev);
+    } catch (e) {
+      if (i === 0 && rateLimited(e)) {
+        await new Promise((r) => setTimeout(r, 100));
+        continue;
+      }
+      if (e?.code !== "CONDITION_FAILED") console.error("verdict withdraw failed", e);
+      return;
+    }
+  }
+}
+
+function rateLimited(e) {
+  return e?.status === 429 || /429|TOO_MANY_REQUESTS|RATE_LIMIT/.test(String(e?.code || e?.message));
 }
 
 function jiraKeyIndex(key) {
@@ -487,7 +505,7 @@ export async function storeNewest(store, record, stillCurrent) {
       return true;
     } catch (e) {
       lastError = e;
-      if (e?.status === 429 || /429|TOO_MANY_REQUESTS|RATE_LIMIT/.test(String(e?.code || e?.message))) {
+      if (rateLimited(e)) {
         await new Promise((r) => setTimeout(r, 50 * 2 ** i));
       }
     }
