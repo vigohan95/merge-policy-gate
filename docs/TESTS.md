@@ -1,6 +1,6 @@
 # What the tests cover
 
-`npm test` runs 87 tests in 8 files (Node's built-in runner, no network: Bitbucket and Forge storage are mocked).
+`npm test` runs 97 tests in 9 files (Node's built-in runner, no network: Bitbucket and Forge storage are mocked).
 Each row is something a judge can see in the demo, the README or the verdict feed, and the tests that pin it.
 
 | What you see | Where | Tests |
@@ -14,8 +14,9 @@ Each row is something a judge can see in the demo, the README or the verdict fee
 | §3.6 a non-author approval releases §2.1/§2.2 | PR #4 | demo-prs.test.js: "a non-author approval releases §2.1 and §2.2"; push16.test.js: approval revoked or granted without a new push (the author's own approval being ignored is not tested directly) |
 | §4.1 Jira key in the branch or title, status when one is supplied | Explainer in Jira | policy.test.js: "jira rule: key presence and optional status", "jira key detection" |
 | A held verdict's message cites its rules (`rules=[...]`) | merge-checks panel, card | policy.test.js: "verdict message cites rules" (one held message; a message past 1,800 characters is cut and can lose the `rules=` tail, the structured `rules` field keeps it) |
-| A stored verdict names the commit it judged: after an unseen push the feed and agent answer held · §5.1, and a check whose re-read shows a new head, or fails, never passes | feed `headCommit` and `head` fields | [head-sha.test.js](../test/head-sha.test.js): all 13 (the card resolver calls the same `currentVerdict` but is not called in a test) |
-| A slow check of an older snapshot never overwrites a newer verdict | card after rapid pushes or approvals | push13.test.js: "a check of an older snapshot that finishes last", "push14: old check reads, stalls, then writes after two newer ones"; push15.test.js: 429 retries, same `updated_on` ordering; push16.test.js: late approved response |
+| For verdicts with a recorded head commit, the stored-verdict feed and the agent's last-verdict action return held (§5.1) when the current head differs | feed `headCommit` and `head` fields | [head-sha.test.js](../test/head-sha.test.js): all 13, including a changed head, a 503 and a timeout during the merge check's pre-write read (the card resolver calls the same `currentVerdict` but is not called in a test) |
+| The merge check re-reads the pull request before every write attempt and before yielding to a newer stored verdict; a re-read that shows a change, fails, cannot be parsed or names no commit never releases a pass | Bitbucket merge-checks panel | [write-race.test.js](../test/write-race.test.js): all 10 through `run()`, asserting the answer and the stored record: a 429 while the head moves or an approval is revoked, a pass losing a create race to a stored held, an older check meeting a newer pass after a push, the store unreadable; plus three where nothing moved and the check still passes |
+| Conditional writes protect newer verdicts in the tested out-of-order completion and retry scenarios | card after rapid pushes or approvals | push13.test.js: "a check of an older snapshot that finishes last", "push14: old check reads, stalls, then writes after two newer ones"; push15.test.js: 429 retries, same `updated_on` ordering; push16.test.js: late approved response |
 | `?jira=KAN-1` lists the pull requests of a work item whose latest stored verdict still carries that key | Explainer agent in Jira | push12.test.js: "feed ?jira=: updatedAt comes from the records returned", "a record re-linked to another work item"; push13.test.js: "PR re-linked ABC-1 -> ABC-2 -> no key" |
 
 Unit tests exercise the evaluator and stored-verdict reads. They do not render UI Kit, test agent wording, or

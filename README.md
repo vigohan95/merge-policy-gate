@@ -31,10 +31,11 @@ render signed out. The verdict itself is readable without signing in, as JSON fr
 [test/demo-prs.test.js](test/demo-prs.test.js) replays these four pull requests offline (files, line counts and the
 `requirements.txt` diff copied from the public API on 2026-12-06) against a copy of that policy file and checks the rules
 each one breaks. A new commit on #2 or #4 triggers a re-evaluation on the new head; the stored verdict is updated when
-that run's write succeeds. Verdicts stored from 2026-12-12 name the commit they judged (`headCommit` in the feed); if
-the head has moved and the check has not run yet, the feed, the agent and the card answer `held · §5.1` instead of the
-old verdict. Older records have no commit; the feed says how they were matched in `head.basis`, and they never release
-a merge. The demo video is on [YouTube](https://youtu.be/KTduOmG2KX0).
+that run's write succeeds. Newly stored verdicts carry the commit they judged (`headCommit` in the feed, from
+2026-12-12); if the head has moved past it and the check has not run yet, the feed, the agent and the card answer
+`held · §5.1` instead of the old verdict. Older records have no commit; the feed says how they were matched in
+`head.basis`, the card labels the oldest ones (matched by check time), and none of them releases a merge. The demo
+video is on [YouTube](https://youtu.be/KTduOmG2KX0).
 
 ## What the gate checks
 
@@ -48,7 +49,7 @@ a merge. The demo video is on [YouTube](https://youtu.be/KTduOmG2KX0).
 | §4.1 | A Jira work item key (`KAN-12`) in the branch name or title | optional (`jira_required: false`) |
 | §5.1 | Held when the gate cannot decide for the current head: an error, or a stored verdict for an older commit | always |
 
-Every verdict ends with `rules=[…]`, the list of rules that were evaluated, and names the policy source.
+Verdicts include the evaluated rule IDs and the policy source. Long merge-check messages may be truncated.
 
 ## Install in five minutes
 
@@ -122,7 +123,7 @@ repository or a pull request.
 
 ```bash
 npm install
-npm test                 # node --test, 87 tests, no network
+npm test                 # node --test, 97 tests, no network
 forge lint
 forge deploy -e development
 forge install --product bitbucket --site bitbucket.org/<workspace> -e development

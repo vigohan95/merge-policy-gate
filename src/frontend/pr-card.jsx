@@ -50,13 +50,16 @@ function App() {
     return <Text>Merge Policy Gate has not seen this repository yet. Enable the check under Repository settings → Custom merge checks and push once.</Text>;
   }
   const rec = data.record;
+  // The oldest records (no headCommit, no updated_on) are matched to the head by when the check ran, which a push
+  // mid-check can fool; say so instead of "may merge".
+  const dated = ["start-time", "finish-time"].includes(rec?.head?.basis);
   return (
     <Stack space="space.150">
       {rec ? (
         <>
           <Inline space="space.100" alignBlock="center">
             <Box xcss={badgeStyle}><Lozenge appearance={rec.allowed ? "success" : "removed"} isBold maxWidth={90}>{rec.allowed ? "PASS" : "HELD"}</Lozenge></Box>
-            <Text>{rec.allowed ? "The policy holds; this pull request may merge." : `${rec.violated.length} rule${rec.violated.length === 1 ? "" : "s"} not satisfied.`}</Text>
+            <Text>{rec.allowed ? (dated ? "Stored before verdicts named their commit; matched to this head only by when the check ran. Re-evaluate to check the current head." : "The policy holds; this pull request may merge.") : `${rec.violated.length} rule${rec.violated.length === 1 ? "" : "s"} not satisfied.`}</Text>
           </Inline>
           <Stack space="space.0">{rec.rows.map((row) => <RuleRow key={row.rule} row={row} />)}</Stack>
           <Text>

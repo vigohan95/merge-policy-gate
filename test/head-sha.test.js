@@ -173,7 +173,7 @@ test("head sha: the re-read before writing fails: held on §5.1, never the first
   }
 });
 
-test("head sha: a pass judged after a push that landed mid-check is not inferred current from its finish time", () => {
+test("head sha: a finish-time estimate is labelled and cannot authorize a stale merge check", () => {
   // Read A at 10:00:00, B pushed 10:00:02, check finished 10:00:04, no startedAt: the finish time proves nothing.
   const rec = { allowed: true, rules: [], violated: [], satisfied: [], reasons: [], evaluatedAt: "2026-12-12T10:00:04Z" };
   const b = bindToHead(rec, pr("bbbbbbbbbbbb", "2026-12-12T10:00:02Z"));

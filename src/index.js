@@ -70,19 +70,32 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
   if (opts.live) return { decision, facts, policySource: source, message, record };
   const key = verdictKey(fullName, prId);
   // A response can arrive late with the same updated_on as a newer one (an approval revoked without moving it), so
-  // the pull request is read once more before writing; if what the verdict rests on changed, it is not written.
-  // A re-read that shows a change, or that fails, means this check cannot speak for the current head (moved).
+  // the pull request is read again before each write attempt; if what the verdict rests on changed, it is not written.
+  // A re-read that shows a change, fails, or has no usable head commit means this check cannot speak for the current
+  // head (moved). A confirmed re-read moves readAt forward: the verdict is now known to describe that later moment,
+  // so a check that confirmed after it (say, after an approval was revoked) outranks it.
   let moved = false;
   const stillCurrent = async () => {
-    const now = await getPullRequest(workspace, repo, prId).catch(() => null);
-    moved = !now || !sameSnapshot(facts, summarize(now, []));
-    return !moved;
+    let same = false;
+    try {
+      const now = summarize(await getPullRequest(workspace, repo, prId), []);
+      same = isCommit(now.sourceCommit) && sameSnapshot(facts, now);
+    } catch {
+      same = false;
+    }
+    moved = !same;
+    if (same) record.readAt = new Date().toISOString();
+    return same;
   };
   const kept = await storeNewest(verdictStore(key), record, stillCurrent).catch((e) => {
     console.error("verdict store failed", e);
     return null;
   });
-  if (kept === null) return { decision, facts, policySource: source, message, record };
+  if (kept === null) {
+    // The store is down. The gate still answers from its own evaluation, but a pass only after one more re-read.
+    if (decision.allowed && !(await stillCurrent())) return { decision, facts, policySource: source, message, record, stale: true, moved: true, current: null };
+    return { decision, facts, policySource: source, message, record };
+  }
   if (kept === false) {
     const current = await readVerdict(key).catch(() => null);
     return { decision, facts, policySource: source, message, record, stale: true, moved, current };
@@ -176,8 +189,9 @@ export async function run(event) {
   try {
     const r = await evaluatePR(workspace, repo, prId);
     // This check's verdict lost to a newer one (or the pull request changed under it): answer with what is stored,
-    // so Bitbucket never gets a pass the gate itself refused to record.
-    if (r.stale) return staleAnswer(r.moved ? null : r.current, r.decision, r.message, r.facts.sourceCommit);
+    // so Bitbucket never gets a pass the gate itself refused to record. Once the pull request moved, a stored hold
+    // may still explain the answer, a stored pass may not.
+    if (r.stale) return staleAnswer(r.moved && r.current?.allowed !== false ? null : r.current, r.decision, r.message, r.facts.sourceCommit);
     return { success: r.decision.allowed, message: trim(r.message) };
   } catch (e) {
     // A failed check is treated as a block by Bitbucket; say why instead of failing silently.
@@ -199,11 +213,13 @@ export function staleAnswer(current, own, ownMessage, ownHead) {
 }
 
 // Bitbucket's pull request API gives 12-character hashes; other callers may hold the full 40.
+function isCommit(h) {
+  return /^[0-9a-f]{12,40}$/i.test(String(h || ""));
+}
 function sameCommit(a, b) {
   const x = String(a || "").toLowerCase();
   const y = String(b || "").toLowerCase();
-  const hash = /^[0-9a-f]{12,40}$/;
-  return hash.test(x) && hash.test(y) && (x.startsWith(y) || y.startsWith(x));
+  return isCommit(x) && isCommit(y) && (x.startsWith(y) || y.startsWith(x));
 }
 
 /**
@@ -406,19 +422,16 @@ export function supersedes(stored, rec) {
 /**
  * Store `record` unless a newer verdict is there. `store` reads { rev, record }, creates the row only if it is
  * absent, and replaces it only if its revision is still the one read; when either fails (someone else wrote, or
- * a 429) it reads again and decides again. Nothing older than what is stored is ever written. Returns false when
- * `record` was not kept; throws when the store keeps failing.
+ * a 429) it reads again and decides again. Returns false when `record` was not kept; throws when the store keeps
+ * failing. `stillCurrent` runs on every attempt, also the one that yields to a newer record: a retry or a lost race
+ * takes long enough for the pull request to move, and the caller answers from whether it did.
  */
 export async function storeNewest(store, record, stillCurrent) {
   let lastError;
-  let checked = false;
   for (let i = 0; i < 6; i++) {
     const cur = await store.get();
+    if (stillCurrent && !(await stillCurrent())) return false;
     if (cur && supersedes(cur.record, record)) return false;
-    if (stillCurrent && !checked) {
-      if (!(await stillCurrent())) return false;
-      checked = true;
-    }
     const row = { rev: (cur?.rev || 0) + 1, order: verdictOrder(record), record };
     try {
       if (cur?.rev) await store.replace(row, cur.rev);
