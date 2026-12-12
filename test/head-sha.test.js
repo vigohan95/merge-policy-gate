@@ -213,3 +213,30 @@ test("r7: the last-verdict action answers in words when the store cannot be read
     delete rows.has;
   }
 });
+
+test("r7: a failed Jira index read during a check does not overwrite the index with only this pull request", async () => {
+  reset();
+  kvStore.set("jira:KAN-9", { key: "KAN-9", pullRequests: { "acme/other#3": { workspace: "acme", repo: "other", prId: 3 } } });
+  const get = kvStore.get;
+  kvStore.get = (k) => { if (k === "jira:KAN-9") throw new Error("storage 500"); return get.call(kvStore, k); };
+  state.pr = pr("aaaaaaaaaaaa");
+  try {
+    assert.equal((await run(event)).success, true);
+  } finally {
+    delete kvStore.get;
+  }
+  assert.ok(kvStore.get("jira:KAN-9").pullRequests["acme/other#3"]);
+});
+
+test("r7: ?jira= answers 502 when a listed verdict cannot be read, not a shorter list", async () => {
+  reset();
+  state.pr = pr("aaaaaaaaaaaa");
+  await run(event);
+  rows.has = () => { throw new Error("storage 500"); };
+  try {
+    const { status } = await feed({ jira: "KAN-9" });
+    assert.equal(status, 502);
+  } finally {
+    delete rows.has;
+  }
+});

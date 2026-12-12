@@ -162,7 +162,8 @@ function jiraKeyIndex(key) {
   return `jira:${String(key).toUpperCase()}`;
 }
 async function indexByJira(key, fullName, prId, record) {
-  const idx = (await kvs.get(jiraKeyIndex(key)).catch(() => null)) || { key: String(key).toUpperCase(), pullRequests: {} };
+  // A failed read throws: writing a fresh index over it would drop every other pull request of this work item.
+  const idx = (await kvs.get(jiraKeyIndex(key))) || { key: String(key).toUpperCase(), pullRequests: {} };
   idx.pullRequests[`${fullName}#${Number(prId)}`] = {
     workspace: fullName.split("/")[0],
     repo: fullName.split("/")[1],
@@ -184,7 +185,7 @@ export async function pullRequestsForJira(key) {
   const entries = Object.values(idx.pullRequests || {}).sort((a, b) => String(b.evaluatedAt).localeCompare(String(a.evaluatedAt)));
   const pullRequests = [];
   for (const e of entries) {
-    const rec = await readVerdict(verdictKey(`${e.workspace}/${e.repo}`, e.prId)).catch(() => null);
+    const rec = await readVerdict(verdictKey(`${e.workspace}/${e.repo}`, e.prId));
     // The index only grows, so a pull request re-linked to another work item still has an entry here; the current
     // record decides whether it belongs to this key.
     if (!belongsTo(rec, idx.key)) continue;
