@@ -31,7 +31,7 @@ mock.module("@forge/kvs", {
   },
 });
 
-const state = { pr: null, prError: null };
+const state = { pr: null, prError: null, reads: [] };
 const { summarize } = await import("../src/bitbucket.js");
 mock.module("../src/bitbucket.js", {
   namedExports: {
@@ -40,6 +40,9 @@ mock.module("../src/bitbucket.js", {
     getFileAt: async () => null,
     getDiffstat: async () => [{ old: { path: "src/app.py" }, new: { path: "src/app.py" }, lines_added: 2, lines_removed: 1 }],
     getPullRequest: async () => {
+      const next = state.reads.shift();
+      if (next instanceof Error) throw next;
+      if (next) return structuredClone(next);
       if (state.prError) throw state.prError;
       return structuredClone(state.pr);
     },
@@ -60,7 +63,7 @@ const feed = async (q) => {
   const r = await verdictFeed({ queryParameters: q });
   return { status: r.statusCode, body: JSON.parse(r.body) };
 };
-const reset = () => { rows.clear(); kvStore.clear(); state.prError = null; };
+const reset = () => { rows.clear(); kvStore.clear(); state.prError = null; state.reads = []; };
 
 test("head sha: the merge check stores the head commit it judged", async () => {
   reset();
@@ -141,3 +144,46 @@ test("head sha: a stale check does not pass on a stored pass judged at another c
   assert.equal(staleAnswer(current, own, "pass", "aaaaaaaaaaaa").success, true);
 });
 
+
+test("head sha: pass stored for A, a new check reads A, the re-read before writing sees B: held, not the stored pass", async () => {
+  reset();
+  state.pr = pr("aaaaaaaaaaaa");
+  assert.equal((await run(event)).success, true);
+  state.reads = [pr("aaaaaaaaaaaa", "2026-12-12T10:00:30Z"), pr("bbbbbbbbbbbb", "2026-12-12T10:00:40Z")];
+  const r = await run(event);
+  assert.equal(r.success, false, r.message);
+  assert.match(r.message, /§5\.1/);
+});
+
+test("head sha: the same, with an old pass stored before verdicts named their commit", async () => {
+  reset();
+  rows.set("verdict:acme:shop:7", { rev: 1, record: { allowed: true, rules: ["§2.1"], violated: [], satisfied: ["§2.1"], reasons: [], evaluatedAt: "2026-12-01T00:00:00Z" } });
+  state.reads = [pr("aaaaaaaaaaaa", "2026-12-12T10:00:30Z"), pr("bbbbbbbbbbbb", "2026-12-12T10:00:40Z")];
+  const r = await run(event);
+  assert.equal(r.success, false, r.message);
+});
+
+test("head sha: the re-read before writing fails: held on §5.1, never the first read's pass", async () => {
+  for (const err of [Object.assign(new Error("Bitbucket 503"), { status: 503 }), new Error("timeout")]) {
+    reset();
+    state.reads = [pr("aaaaaaaaaaaa"), err];
+    const r = await run(event);
+    assert.equal(r.success, false, r.message);
+    assert.match(r.message, /§5\.1/);
+  }
+});
+
+test("head sha: a pass judged after a push that landed mid-check is not inferred current from its finish time", () => {
+  // Read A at 10:00:00, B pushed 10:00:02, check finished 10:00:04, no startedAt: the finish time proves nothing.
+  const rec = { allowed: true, rules: [], violated: [], satisfied: [], reasons: [], evaluatedAt: "2026-12-12T10:00:04Z" };
+  const b = bindToHead(rec, pr("bbbbbbbbbbbb", "2026-12-12T10:00:02Z"));
+  assert.equal(b.head.basis, "finish-time");
+  assert.equal(staleAnswer(rec, { allowed: true }, "pass", "bbbbbbbbbbbb").success, false);
+});
+
+test("head sha: only hex hashes of at least 12 characters are compared", () => {
+  const rec = { allowed: true, rules: [], violated: [], satisfied: [], reasons: [], headCommit: "abc1234" };
+  assert.equal(bindToHead(rec, pr("abc1234ffff0")).head.matches, false);
+  const rec2 = { ...rec, headCommit: "zzzzzzzzzzzz" };
+  assert.equal(bindToHead(rec2, pr("zzzzzzzzzzzz")).head.matches, false);
+});

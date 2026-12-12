@@ -71,7 +71,13 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
   const key = verdictKey(fullName, prId);
   // A response can arrive late with the same updated_on as a newer one (an approval revoked without moving it), so
   // the pull request is read once more before writing; if what the verdict rests on changed, it is not written.
-  const stillCurrent = async () => sameSnapshot(facts, summarize(await getPullRequest(workspace, repo, prId), []));
+  // A re-read that shows a change, or that fails, means this check cannot speak for the current head (moved).
+  let moved = false;
+  const stillCurrent = async () => {
+    const now = await getPullRequest(workspace, repo, prId).catch(() => null);
+    moved = !now || !sameSnapshot(facts, summarize(now, []));
+    return !moved;
+  };
   const kept = await storeNewest(verdictStore(key), record, stillCurrent).catch((e) => {
     console.error("verdict store failed", e);
     return null;
@@ -79,7 +85,7 @@ export async function evaluatePR(workspace, repo, prId, opts = {}) {
   if (kept === null) return { decision, facts, policySource: source, message, record };
   if (kept === false) {
     const current = await readVerdict(key).catch(() => null);
-    return { decision, facts, policySource: source, message, record, stale: true, current };
+    return { decision, facts, policySource: source, message, record, stale: true, moved, current };
   }
   // Remember uuid -> slugs so the pull-request card (which only sees the repository UUID) can find this repo.
   const repoUuid = pr.destination?.repository?.uuid;
@@ -171,7 +177,7 @@ export async function run(event) {
     const r = await evaluatePR(workspace, repo, prId);
     // This check's verdict lost to a newer one (or the pull request changed under it): answer with what is stored,
     // so Bitbucket never gets a pass the gate itself refused to record.
-    if (r.stale) return staleAnswer(r.current, r.decision, r.message, r.facts.sourceCommit);
+    if (r.stale) return staleAnswer(r.moved ? null : r.current, r.decision, r.message, r.facts.sourceCommit);
     return { success: r.decision.allowed, message: trim(r.message) };
   } catch (e) {
     // A failed check is treated as a block by Bitbucket; say why instead of failing silently.
@@ -182,10 +188,11 @@ export async function run(event) {
 
 // A stale check passes only if both it and the stored verdict pass: the stored one may be older than what this check
 // saw (the pull request changed under it), so it can hold a pass back but never lift a hold.
+// A stored pass counts only if it names the commit this check judged.
 export function staleAnswer(current, own, ownMessage, ownHead) {
   if (own && !own.allowed) return { success: false, message: trim(ownMessage) };
-  const otherCommit = current?.headCommit && ownHead && !sameCommit(current.headCommit, ownHead);
-  if (!otherCommit && current && Array.isArray(current.reasons) && Array.isArray(current.rules)) {
+  const sameHead = Boolean(current?.headCommit) && sameCommit(current.headCommit, ownHead);
+  if (sameHead && Array.isArray(current.reasons) && Array.isArray(current.rules)) {
     return { success: current.allowed === true, message: trim(verdictMessage(current, current.policySource || "stored")) };
   }
   return { success: false, message: "Merge Policy Gate: held · the pull request changed while it was being checked; run the check again. rules=[§5.1]" };
@@ -195,7 +202,8 @@ export function staleAnswer(current, own, ownMessage, ownHead) {
 function sameCommit(a, b) {
   const x = String(a || "").toLowerCase();
   const y = String(b || "").toLowerCase();
-  return x.length >= 7 && y.length >= 7 && (x.startsWith(y) || y.startsWith(x));
+  const hash = /^[0-9a-f]{12,40}$/;
+  return hash.test(x) && hash.test(y) && (x.startsWith(y) || y.startsWith(x));
 }
 
 /**
@@ -208,7 +216,8 @@ export function bindToHead(rec, pr) {
   if (!rec) return rec;
   const now = pr?.source?.commit?.hash || null;
   const matches = rec.headCommit ? sameCommit(rec.headCommit, now) : unchangedSince(rec, pr);
-  const head = { verdictFor: rec.headCommit || null, now, matches };
+  const basis = rec.headCommit ? "commit" : rec.prUpdatedOn ? "updated_on" : rec.startedAt ? "start-time" : "finish-time";
+  const head = { verdictFor: rec.headCommit || null, now, matches, basis };
   if (matches) return { ...rec, head };
   const why = !pr
     ? "the pull request could not be read to confirm which commit this verdict is for"
@@ -228,7 +237,9 @@ export function bindToHead(rec, pr) {
 }
 
 // Records older than headCommit: the snapshot they name is still the current one, or (oldest, no prUpdatedOn) the
-// pull request has not changed since the check started, or since it finished when the start was not recorded.
+// pull request has not changed since the check started, or since it finished when the start was not recorded. The
+// finish time is a guess (a push can land between the read and the finish), so such records are shown with
+// head.basis "finish-time" and never release a merge (staleAnswer wants headCommit).
 function unchangedSince(rec, pr) {
   if (!pr?.updated_on) return false;
   if (rec.prUpdatedOn) return rec.prUpdatedOn === pr.updated_on;

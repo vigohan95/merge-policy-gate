@@ -63,8 +63,8 @@ const pr = (approved, updated) => ({
   id: 7, title: "Bump base image", draft: false, state: "OPEN", updated_on: updated,
   author: { uuid: "{author}" },
   participants: approved ? [{ approved: true, user: { uuid: "{reviewer}" } }] : [],
-  source: { commit: { hash: "s1" }, branch: { name: "bump" } },
-  destination: { commit: { hash: "d1" }, repository: { full_name: "acme/shop", uuid: "{repo}" } },
+  source: { commit: { hash: "5151515151ab" }, branch: { name: "bump" } },
+  destination: { commit: { hash: "d1d1d1d1d1d1" }, repository: { full_name: "acme/shop", uuid: "{repo}" } },
 });
 const event = { workspace: { uuid: "{ws}" }, repository: { uuid: "{repo}" }, pullrequest: { id: 7 } };
 const stored = async () => (await readVerdict(verdictKey("acme/shop", 7)))?.allowed;
@@ -84,6 +84,7 @@ test("push16: an approved check stalls, approval is revoked and HELD stored; the
   const a = await A;
   assert.equal(a.success, false, a.message);
   assert.match(a.message, /held/);
+  assert.match(a.message, /§2\.1 protected paths/);
   assert.equal(await stored(), false);
 });
 
