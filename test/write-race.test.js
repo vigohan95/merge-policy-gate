@@ -267,6 +267,9 @@ test("r6: the head moves while the verdict is being created or replaced: held bo
   let r = await run(event);
   assert.equal(r.success, false, r.message);
   assert.match((await heldNow()).rules.join(), /§5\.1/);
+  assert.equal(rows.get(KEY).rev, 2);
+  assert.equal(rows.get(KEY).record.allowed, false);
+  assert.deepEqual(rows.get(KEY).record.violated, ["§5.1"]);
 
   reset(pr(A, false));
   await run(event);
@@ -275,6 +278,9 @@ test("r6: the head moves while the verdict is being created or replaced: held bo
   r = await run(event);
   assert.equal(r.success, false, r.message);
   await heldNow();
+  assert.equal(rows.get(KEY).rev, 3);
+  assert.equal(rows.get(KEY).record.allowed, false);
+  assert.deepEqual(rows.get(KEY).record.violated, ["§5.1"]);
 });
 
 test("r6: an old check paused after its write while a new check stores held does not answer pass", async () => {
@@ -304,6 +310,8 @@ test("r6: a pass whose last confirmation crossed a revoke is not served as the c
   };
   // The open window: this check cannot see the revoke and answers pass. Readers do not take it as current.
   assert.equal((await run(event)).success, true);
+  assert.equal(rows.get(KEY).rev, 1);
+  assert.equal(rows.get(KEY).record.allowed, true);
   const v = await heldNow();
   assert.deepEqual(v.rules, ["§5.1"]);
   assert.equal(v.staleVerdict.allowed, true);
@@ -313,6 +321,7 @@ test("r6: nothing moved after the write: pass, stored once, still current", asyn
   reset(pr(A, true));
   const r = await run(event);
   assert.equal(r.success, true, r.message);
+  assert.equal(state.reads, 3);
   assert.equal(rows.get(KEY).rev, 1);
   assert.equal((await currentVerdict("acme", "shop", 7)).allowed, true);
 });
