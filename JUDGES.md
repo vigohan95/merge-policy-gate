@@ -9,6 +9,21 @@ scopes, never both.
 Everything below was exercised on 2026-10-29 to 10-31 against the public demo repository
 https://bitbucket.org/hanvigo-dev/gate-demo and a Forge demo Jira site. Evidence files are listed at the end.
 
+## One minute: the same pull request, held and then passed
+
+[Pull request #4](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/4) changes one line, `httpx` 0.27.0 to
+1.0.0. [The demo video from 1:18](https://youtu.be/KTduOmG2KX0?t=78) shows the gate holding it under §2.2 with 0
+approvals by others, a second account approving at 1:22 with no new push, and by 1:37 the card on the same pull request
+reading PASS with `§3.6 1 approval(s) from reviewers other than the author`.
+
+Both decisions are replayed offline from the facts of that pull request:
+
+```
+node --test --experimental-test-module-mocks --test-name-pattern="gate-demo PRs|a non-author approval releases" test/demo-prs.test.js
+```
+
+The stored verdict is readable without a Bitbucket login from the feed in step 5 below (`pr=4`).
+
 ## 10-minute path (no installation)
 
 Signed out, Bitbucket shows the diff but not the cards in steps 1–3 (we saw them signed in as the workspace owner); the
