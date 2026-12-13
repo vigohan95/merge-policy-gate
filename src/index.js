@@ -155,7 +155,8 @@ async function withdraw(store, record) {
 }
 
 function rateLimited(e) {
-  return e?.status === 429 || /429|TOO_MANY_REQUESTS|RATE_LIMIT/.test(String(e?.code || e?.message));
+  // @forge/kvs keeps the HTTP status in responseDetails, and its code can be one that does not name the limit.
+  return e?.status === 429 || e?.responseDetails?.status === 429 || /429|TOO_MANY_REQUESTS|RATE_LIMIT/i.test(`${e?.code || ""} ${e?.message || ""}`);
 }
 
 function jiraKeyIndex(key) {
@@ -297,7 +298,10 @@ export function bindToHead(rec, pr) {
   const approvalsLost = counted && !approvalsUnread && approvalsNow < rec.facts.approvalsByOthers;
   // Turning a pull request into a draft moves neither the head nor the approvals, and a take-back write can fail.
   const nowDraft = sameHead && rec.allowed === true && rec.facts?.draft === false && pr?.draft === true;
-  const matches = sameHead && !approvalsUnread && !approvalsLost && !nowDraft;
+  // Retitling moves neither: a pass stored with a Jira key stands only while the pull request still names that key.
+  const key = rec.facts?.jira?.key;
+  const keyGone = sameHead && rec.allowed === true && Boolean(key) && Boolean(pr) && findJiraKey(pr.source?.branch?.name, pr.title) !== key;
+  const matches = sameHead && !approvalsUnread && !approvalsLost && !nowDraft && !keyGone;
   const basis = rec.headCommit ? "commit" : rec.prUpdatedOn ? "updated_on" : rec.startedAt ? "start-time" : "finish-time";
   const head = { verdictFor: rec.headCommit || null, now, matches, basis };
   if (matches) return { ...rec, head };
@@ -309,9 +313,11 @@ export function bindToHead(rec, pr) {
         ? "an approval this pass counted has since been withdrawn"
         : nowDraft
           ? "the pull request has been turned into a draft since this pass"
-          : rec.headCommit
-            ? `this verdict was for commit ${rec.headCommit}; the pull request is now at ${now}`
-            : "this verdict was stored before verdicts named their commit, and the pull request has changed since";
+          : keyGone
+            ? `this pass was stored for ${key}, and the branch name and title no longer name that work item`
+            : rec.headCommit
+              ? `this verdict was for commit ${rec.headCommit}; the pull request is now at ${now}`
+              : "this verdict was stored before verdicts named their commit, and the pull request has changed since";
   return {
     ...rec,
     allowed: false,

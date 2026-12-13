@@ -240,3 +240,19 @@ test("r7: ?jira= answers 502 when a listed verdict cannot be read, not a shorter
     delete rows.has;
   }
 });
+
+// Review r8 (2026-12-12): the Jira key a pass was stored with has left the branch name and the title.
+test("head sha: a stored pass is held once its Jira key is no longer in the branch name or title", () => {
+  const rec = { allowed: true, rules: ["§4.1"], violated: [], satisfied: ["§4.1"], reasons: [], headCommit: "aaaaaaaaaaaa", facts: { jira: { key: "KAN-9" } } };
+  const now = pr("aaaaaaaaaaaa");
+  assert.equal(bindToHead(rec, now).allowed, true);
+  const renamed = { ...now, title: "tidy the handler", source: { ...now.source, branch: { name: "tidy" } } };
+  const b = bindToHead(rec, renamed);
+  assert.equal(b.allowed, false);
+  assert.deepEqual(b.violated, ["§5.1"]);
+  assert.match(b.reasons[0], /KAN-9/);
+  assert.equal(b.staleVerdict.allowed, true);
+  const other = { ...now, title: "KAN-10 tidy the handler", source: { ...now.source, branch: { name: "tidy" } } };
+  assert.equal(bindToHead(rec, other).allowed, false);
+  assert.equal(bindToHead({ ...rec, allowed: false, violated: ["§3.4"] }, renamed).violated[0], "§3.4");
+});

@@ -366,5 +366,21 @@ test("r7: the last confirmation read gets a 429: held, and the stored hold does 
   const rec = rows.get(KEY).record;
   assert.deepEqual(rec.violated, ["§5.1"]);
   assert.match(rec.reasons[0], /could not confirm/);
-  assert.doesNotMatch(rec.reasons[0], /changed/);
+  assert.doesNotMatch(rec.reasons[0], /\bchanged/);
+});
+
+// Review r8 (2026-12-12): @forge/kvs puts the HTTP status of a failed call in responseDetails.status.
+test("r8: a take-back 429 that carries its status only in responseDetails is retried", async () => {
+  for (const code of ["THROTTLED", "UNKNOWN_ERROR"]) {
+    reset(pr(A, true));
+    hooks.set = async () => {
+      state.pr = pr(A, false);
+      hooks.write = async () => { throw Object.assign(new Error("Request failed"), { code, responseDetails: { status: 429 } }); };
+    };
+    const r = await run(event);
+    assert.equal(r.success, false, r.message);
+    const row = rows.get(KEY);
+    assert.equal(row.rev, 2, code);
+    assert.deepEqual(row.record.violated, ["§5.1"]);
+  }
 });
