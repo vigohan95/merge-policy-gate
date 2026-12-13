@@ -123,7 +123,7 @@ repository or a pull request.
 
 ```bash
 npm install
-npm test                 # node --test, 117 tests, no network
+npm test                 # node --test, 122 tests, no network
 forge lint
 forge deploy -e development
 forge install --product bitbucket --site bitbucket.org/<workspace> -e development
@@ -174,9 +174,9 @@ judge sees in the demo to the tests that pin it.
   already read the old one, and the older verdict is kept until the next check of that pull request.
 - The merge check re-reads the pull request before writing a verdict, and once more after storing a pass. Bitbucket
   reads and Forge storage writes are separate operations, so a push or review change can still land after the last
-  read. Stored-verdict readers compare the recorded head commit, the non-author approval count and draft state when
-  the record has them. They cannot tell a reviewer swapped for another at the same count. Re-evaluate to check the
-  current title and destination commit. If the take-back write fails twice, the original pass stays in storage; the
+  read. Stored-verdict readers compare the recorded head commit, the non-author approval count, draft state and Jira
+  key when the record has them. They cannot tell a reviewer swapped for another at the same count, and they do not
+  re-read the policy: re-evaluate after the destination branch moves. If the take-back write fails twice, the original pass stays in storage; the
   merge check itself still answers held.
 
 MIT License.
