@@ -69,17 +69,23 @@ export function summarize(pr, diffstat) {
 
 const ID_FIELDS = ["uuid", "account_id"];
 
+const idOf = (user, f) => (typeof user?.[f] === "string" && user[f] ? user[f] : null);
+
 // An approval counts only if it is literally true and its user shares an id field with the author that differs:
-// with no common field to compare, it could be the author's own. Each user counts once.
+// with no common field to compare, it could be the author's own. Each user counts once, and two records that share
+// any id are the same user (Bitbucket may list one with uuid and account_id and another with account_id only).
 function countApprovalsByOthers(pr) {
   const participants = pr.participants ?? [];
   if (!Array.isArray(participants)) throw new Error("Bitbucket returned pull request participants in an unexpected shape");
-  const seen = new Set();
+  let users = [];
   for (const p of participants) {
     if (p?.approved !== true || !p.user) continue;
-    const shared = ID_FIELDS.filter((f) => p.user[f] && pr.author?.[f]);
+    const shared = ID_FIELDS.filter((f) => idOf(p.user, f) && idOf(pr.author, f));
     if (!shared.length || shared.some((f) => p.user[f] === pr.author[f])) continue;
-    seen.add(`${shared[0]}:${p.user[shared[0]]}`);
+    const ids = new Set(ID_FIELDS.filter((f) => idOf(p.user, f)).map((f) => `${f}:${p.user[f]}`));
+    const same = users.filter((u) => [...ids].some((id) => u.has(id)));
+    users = users.filter((u) => !same.includes(u));
+    users.push(new Set([...ids, ...same.flatMap((u) => [...u])]));
   }
-  return seen.size;
+  return users.length;
 }
