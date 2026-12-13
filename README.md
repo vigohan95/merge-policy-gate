@@ -176,7 +176,7 @@ judge sees in the demo to the tests that pin it.
   reads and Forge storage writes are separate operations, so a push or review change can still land after the last
   read. Stored-verdict readers compare the recorded head commit, the non-author approval count, draft state and Jira
   key when the record has them. They cannot tell a reviewer swapped for another at the same count, and they do not
-  re-read the policy: re-evaluate after the destination branch moves. If the take-back write fails twice, the original pass stays in storage; the
-  merge check itself still answers held.
+  re-read the policy: re-evaluate after the destination branch moves. If the gate cannot take back its own stored pass, that pass can stay in
+  storage; the merge check itself still answers held.
 
 MIT License.
