@@ -6,8 +6,7 @@ Rovo agent that reads those verdicts, enriches them with the Teamwork Graph, and
 exactly what to do next. The split exists because a Forge app holds either Bitbucket workspace scopes or Jira site
 scopes, never both.
 
-Everything below was exercised on 2026-10-29 to 10-31 against the public demo repository
-https://bitbucket.org/hanvigo-dev/gate-demo and a Forge demo Jira site. Evidence files are listed at the end.
+I first tested the [demo repository](https://bitbucket.org/hanvigo-dev/gate-demo) and the Jira demo site in October 2026. I added the approval example below in December. The last section lists the evidence.
 
 ## One minute: the same pull request, held and then passed
 
@@ -87,14 +86,14 @@ Quick checks to try:
 4. Ask:
    - `Why is pull request 2 in hanvigo-dev/gate-demo held?` → live evaluation, rules, unblock steps. Start here: it
      works on any site, with no Bitbucket link or Jira work item needed. Expected: held `§2.1` and `§2.2`.
-   - `Which pull requests of KAN-3 are held, and why?` → the work item is read first as you through Jira REST (no
-     access, no answer), its status from the Teamwork Graph as you, or from those REST fields when the graph has
-     nothing, then the newest five
-     pull requests the merge check has indexed under that key; each is re-evaluated live with the current status
-     (rule §4.1) when the status is known, and falls back to the stored verdict if that call fails or answers with a
-     non-200 status. KAN-3 lives on our
-     demo site. On your own site this needs a work item whose key the gate has seen in a branch, and that site linked
-     to the Bitbucket workspace so the Teamwork Graph has the pull request.
+   - On our demo site I asked which pull requests held up KAN-3. [Watch the tool call](https://youtu.be/q_LmQi_5XvE?t=108).
+     It checks Jira access as the caller, reads the issue status and linked pull requests from Teamwork Graph,
+     then looks up the gate’s verdicts. [PR 3 exceeds the size limit](https://youtu.be/q_LmQi_5XvE?t=116).
+     The Jira work item and its Bitbucket link belong to that site. On your site, ask
+     `Why is pull request 3 in hanvigo-dev/gate-demo held?` to check the size rule directly.
+     The tool can use the Jira REST status if the graph has none. With a known status it asks the gate
+     to check up to five indexed pull requests again. If a recheck fails, the tool can show that pull request’s stored verdict.
+     If it cannot read the list, it reports that the result is unknown.
    - `What does rule 2.2 mean?` / `Give me a starter MERGE-POLICY.md` → the *adopt-merge-policy* skill.
 5. Optional: the Jira Automation template in `merge-gate-explainer/docs/AUTOMATION.md` comments on a work item when it
    is moved to a ready status, listing its pull requests' stored verdicts (one *Send web request* to the feed, no code).
