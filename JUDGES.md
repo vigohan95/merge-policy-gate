@@ -26,6 +26,8 @@ Both decisions are replayed offline from the facts of that pull request:
 node --test --experimental-test-module-mocks --test-name-pattern="gate-demo PRs|a non-author approval releases" test/demo-prs.test.js
 ```
 
+Run it from the repository root after `npm ci`. It needs Node 22.3 or newer; 22.2 rejects the flag.
+
 ## 10-minute path (no installation)
 
 Signed out, Bitbucket shows the diff but not the cards in steps 1–3 (we saw them signed in as the workspace owner); the
