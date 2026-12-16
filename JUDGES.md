@@ -10,18 +10,21 @@ I first tested the [demo repository](https://bitbucket.org/hanvigo-dev/gate-demo
 
 ## One minute: the same pull request, held and then passed
 
+Bitbucket hides the gate's cards when you're signed out.
+[Watch pull request #4 go from HELD to PASS](https://youtu.be/KTduOmG2KX0?t=78) between 1:18 and 1:30. You can also
+read the stored verdict without a Bitbucket login: open the `pr=4` JSON link under **Try it** on
+[Devpost](https://devpost.com/software/merge-policy-gate) and look for `"allowed":true` and `"approvalsByOthers":1`.
+
 [Pull request #4](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/4) changes one line, `httpx` 0.27.0 to
-1.0.0. [The demo video from 1:18](https://youtu.be/KTduOmG2KX0?t=78) shows the gate holding it under §2.2 with 0
-approvals by others, a second account approving at 1:22 with no new push, and by 1:30 the card on the same pull request
-reading PASS with `§3.6 1 approval(s) from reviewers other than the author`.
+1.0.0. The video shows the gate holding it under §2.2 with 0 approvals by others, a second account approving at 1:22
+with no new push, and by 1:30 the card on the same pull request reading PASS with
+`§3.6 1 approval(s) from reviewers other than the author`.
 
 Both decisions are replayed offline from the facts of that pull request:
 
 ```
 node --test --experimental-test-module-mocks --test-name-pattern="gate-demo PRs|a non-author approval releases" test/demo-prs.test.js
 ```
-
-The stored verdict is readable without a Bitbucket login from the feed in step 5 below (`pr=4`).
 
 ## 10-minute path (no installation)
 
