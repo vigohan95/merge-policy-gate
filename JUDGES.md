@@ -26,7 +26,7 @@ Both decisions are replayed offline from the facts of that pull request:
 node --test --experimental-test-module-mocks --test-name-pattern="gate-demo PRs|a non-author approval releases" test/demo-prs.test.js
 ```
 
-Run it from the repository root after `npm ci`. It needs Node 22.3 or newer; 22.2 rejects the flag.
+From the repository root, run `npm ci` first. Use Node 22.3 or later for this command.
 
 ## 10-minute path (no installation)
 
