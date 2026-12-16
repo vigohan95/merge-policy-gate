@@ -12,7 +12,7 @@ I first tested the [demo repository](https://bitbucket.org/hanvigo-dev/gate-demo
 
 [Pull request #4](https://bitbucket.org/hanvigo-dev/gate-demo/pull-requests/4) changes one line, `httpx` 0.27.0 to
 1.0.0. [The demo video from 1:18](https://youtu.be/KTduOmG2KX0?t=78) shows the gate holding it under §2.2 with 0
-approvals by others, a second account approving at 1:22 with no new push, and by 1:37 the card on the same pull request
+approvals by others, a second account approving at 1:22 with no new push, and by 1:30 the card on the same pull request
 reading PASS with `§3.6 1 approval(s) from reviewers other than the author`.
 
 Both decisions are replayed offline from the facts of that pull request:
